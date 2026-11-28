@@ -94,7 +94,7 @@ Bromite/DoH-secure-mode-by-default.patch
 Bromite/Disable-DRM-media-origin-IDs-preprovisioning.patch
 Bromite/Add-an-always-incognito-mode.patch
 Cromite/Add-bookmark-import-export-actions.patch
-src-fix/fix-android-extra-locales-cy-154.patch
+#src-fix/fix-android-extra-locales-cy-154.patch
 #src-fix/fix-gms-dangling-deps-154.patch
 #src-fix/fix-gms-dangling-deps-155.patch
 src-fix/fix-play-app-update-deps-155.patch
