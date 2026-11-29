@@ -42,6 +42,42 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: bash .github/scripts/hosted-import.sh
 
+    - name: Probe gn desc
+      # Diagnostic probe for the metagen failure (#18/#19): runs the exact
+      # `gn desc` command metagen executes internally, before the Build step,
+      # so the real gn error (if any) is captured in the log. Never blocks the
+      # build: failures here are reported but the Build step still runs.
+      continue-on-error: true
+      shell: bash
+      env:
+        UGC_WORK: /mnt/ugc
+      run: |
+        cd /mnt/ugc/src
+        echo "=== OS / image ==="
+        cat /etc/os-release
+        uname -a
+        echo "=== memory ==="
+        free -h
+        echo "=== ninja files ==="
+        ls -l out/Default/build.ninja out/Default/obj/v8/v8_base_without_compiler.ninja || true
+        echo "=== gn desc (same command as metagen) ==="
+        set +e
+        ./buildtools/linux64/gn desc -q out/Default '//v8:v8_base_without_compiler(//build/toolchain/linux:clang_x64_v8_arm64)' --format=json > /tmp/gn-desc.json 2> /tmp/gn-desc.err
+        PROBE_EXIT=$?
+        set -e
+        echo "gn desc exit=${PROBE_EXIT}"
+        echo "stdout bytes: $(wc -c < /tmp/gn-desc.json)"
+        echo "stderr bytes: $(wc -c < /tmp/gn-desc.err)"
+        echo "--- stdout (first 20 lines only; full output may contain args-derived values) ---"
+        head -n 20 /tmp/gn-desc.json | cut -c 1-1000
+        echo "--- stderr (full) ---"
+        if [ -s /tmp/gn-desc.err ]; then
+          cat /tmp/gn-desc.err
+        else
+          echo "stderr is empty"
+        fi
+        exit "${PROBE_EXIT}"
+
     - name: Build
       id: build
       shell: bash
