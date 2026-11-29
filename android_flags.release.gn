@@ -1,3 +1,4 @@
+chrome_pgo_phase=0
 blink_symbol_level=1
 dcheck_always_on=false
 enable_iterator_debugging=false
