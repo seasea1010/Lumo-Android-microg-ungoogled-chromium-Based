@@ -1,7 +1,7 @@
 #src-fix/android-rlz-fix-missing-variable.patch # Lumo: removed in ungoogled removal (build #10)
 src-fix/fix-null-mInstanceID.patch
 src-fix/fix-prefs.patch
-src-fix/fix-search-template.patch
+#src-fix/fix-search-template.patch # Lumo: disabled in build #22 (stale: adds 5th ResetTemplateURL arg whose declaration came from ungoogled add-suggestions-url-field.patch, removed in #10; upstream is 4-arg)
 src-fix/webview_extra_deps.patch
 #src-fix/fix-safe-browsing.patch # Lumo: removed in ungoogled removal (build #10)
 #src-fix/fix-safe-browsing-android-gn.patch # Lumo: removed in ungoogled removal (build #10)
