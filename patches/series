@@ -15,7 +15,7 @@ src-fix/fix-primary-account-unused-150.patch
 src-fix/fix-r8-dontwarn-xr-usedbynative.patch
 #src-fix/fix-degoogle-core-werror-batch2-150.patch # Lumo: removed in ungoogled removal (build #10)
 src-fix/fix-safebrowsing-cloud-binary-upload-deepscan.patch
-src-fix/fix-safebrowsing-state-enum-android.patch
+#src-fix/fix-safebrowsing-state-enum-android.patch # Lumo: disabled in build #23 - stock 155 already defines SafeBrowsingState in another java_cpp_enum input; keeping this patch duplicates SafeBrowsingState.java in safe_browsing_enums.srcjar (part-04, #22)
 src-fix/fix-safebrowsing-bridge-android-stub.patch
 #src-fix/fix-safebrowsing-prefs-lib-android.patch # Lumo: removed in ungoogled removal (build #10)
 src-fix/fix-safebrowsing-suspicious-notification-android.patch
