@@ -74,6 +74,84 @@ jobs:
               --title "$NAME" \
               --notes "Please see [CHANGELOG](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/master/CHANGELOG.md) for latest updates."
 
+  publish-release:
+    name: Publish to Lumo-Releases
+    needs: build
+    if: ${{ needs.build.result == 'success' && inputs.architecture != 'arm' }}
+    runs-on: ubuntu-latest
+    # Best-effort (same philosophy as notify-failure): publishing the
+    # APK to the private Lumo-Releases repository must never fail the
+    # build, and while the LUMO_RELEASES_TOKEN secret is not
+    # registered the job skips quietly (see the gate step).
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASES_TOKEN: ${{ secrets.LUMO_RELEASES_TOKEN }}
+    steps:
+      - name: Check release token
+        id: gate
+        shell: bash
+        run: |
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "LUMO_RELEASES_TOKEN not set; skipping Lumo-Releases publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download release artifact (arm64)
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-arm64
+          path: rel
+
+      - name: Publish release to Lumo-Releases
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASES_TOKEN }}
+        run: |
+          set -e
+          TAG="android-build-${GITHUB_RUN_NUMBER}"
+          # Prefer attaching the APK itself. The release-arm64
+          # artifact may hold the APK directly or inside a zip;
+          # extract any zips and look again before giving up.
+          APK=$(find rel -name 'ChromePublic_arm64.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            while IFS= read -r z; do
+              unzip -o -q "$z" -d "${z%.zip}-extracted" || true
+            done < <(find rel -name '*.zip')
+            APK=$(find rel -name 'ChromePublic_arm64.apk' | head -n 1)
+          fi
+          if [ -n "$APK" ]; then
+            ASSET="$APK"
+          else
+            ASSET=$(find rel -name '*.zip' | head -n 1)
+            if [ -z "$ASSET" ]; then
+              echo "FATAL: neither ChromePublic_arm64.apk nor a zip found in the release-arm64 artifact:"
+              find rel -type f | head -n 50 || true
+              exit 1
+            fi
+            echo "ChromePublic_arm64.apk not found; attaching the zip as-is: $ASSET"
+          fi
+          SHA256=$(sha256sum "$ASSET" | awk '{print $1}')
+          NOTES=$(printf 'Automated publish from the Lumo Android build workflow.\n\n- Run: %s/%s/actions/runs/%s\n- Head commit: %s\n- Attached file: %s\n- sha256: %s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$(basename "$ASSET")" "$SHA256")
+          # Idempotent: a re-run of the same build number replaces the
+          # asset on the existing release instead of failing.
+          if gh release view "$TAG" --repo seasea1010/Lumo-Releases >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing the asset (--clobber)."
+            gh release upload "$TAG" "$ASSET" --repo seasea1010/Lumo-Releases --clobber
+          else
+            gh release create "$TAG" "$ASSET" \
+              --repo seasea1010/Lumo-Releases \
+              --title "Lumo Android build #${GITHUB_RUN_NUMBER}" \
+              --notes "$NOTES"
+          fi
+          echo "Published $TAG to seasea1010/Lumo-Releases (asset: $ASSET, sha256: $SHA256)."
+
   notify-failure:
     name: Notify build failure
     needs: [build, release]
