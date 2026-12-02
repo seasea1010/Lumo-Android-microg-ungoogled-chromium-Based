@@ -6,6 +6,7 @@ fatal_linker_warnings=false
 is_component_build=false
 is_debug=false
 is_official_build=true
+safe_browsing_mode=2
 symbol_level=1
 
 libyuv_use_sme = false
