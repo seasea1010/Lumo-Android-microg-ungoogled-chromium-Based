@@ -16,17 +16,17 @@ src-fix/fix-r8-dontwarn-xr-usedbynative.patch
 #src-fix/fix-degoogle-core-werror-batch2-150.patch # Lumo: removed in ungoogled removal (build #10)
 src-fix/fix-safebrowsing-cloud-binary-upload-deepscan.patch
 #src-fix/fix-safebrowsing-state-enum-android.patch # Lumo: disabled in build #23 - stock 155 already defines SafeBrowsingState in another java_cpp_enum input; keeping this patch duplicates SafeBrowsingState.java in safe_browsing_enums.srcjar (part-04, #22)
-src-fix/fix-safebrowsing-bridge-android-stub.patch
+#src-fix/fix-safebrowsing-bridge-android-stub.patch # Lumo: disabled in SB restore (build #25) - stubs SafeBrowsingBridge JNI (GetSafeBrowsingState always returns 0 = no protection, SetSafeBrowsingState is a no-op), which blocks the settings UI from showing/changing the protection state. No longer needed: stock 155 deps safe_browsing_prefs into the bridge target (chrome/browser/safe_browsing/android/BUILD.gn) and the lib is a real static_library again after the ungoogled removal
 #src-fix/fix-safebrowsing-prefs-lib-android.patch # Lumo: removed in ungoogled removal (build #10)
-src-fix/fix-safebrowsing-suspicious-notification-android.patch
-src-fix/fix-safebrowsing-suspicious-site-dialog-152.patch
+#src-fix/fix-safebrowsing-suspicious-notification-android.patch # Lumo: disabled in SB restore (build #25) - removes the suspicious-notification UKM / auto-revoke block from PersistentNotificationHandler. No longer needed: stock 155 notifications target deps include //components/safe_browsing/content/browser/notification_content_detection, and the same util already links from notification_platform_bridge_android.cc in build #24 (link-stubs patch disabled)
+#src-fix/fix-safebrowsing-suspicious-site-dialog-152.patch # Lumo: disabled in SB restore (build #25) - guts SuspiciousSiteDialogViewAndroid so the suspicious-site warning dialog never shows. No longer needed: SafeBrowsingSuspiciousSiteDialogBridge.java and SuspiciousSiteControllerAndroid both exist in stock 155 and the ui/android/safe_browsing source_set deps the android SB target
 #src-fix/fix-android-pref-enum-signin-safebrowsing.patch
 #src-fix/fix-android-read-prefs-registration.patch # Lumo: removed in ungoogled removal (build #10)
 src-fix/fix-android-token-service-seed-before-load.patch
 src-fix/fix-android-safebrowsing-cpp-includes.patch
 #src-fix/fix-android-extensions-core-guards.patch # Lumo: removed in ungoogled removal (build #10)
 #src-fix/fix-safebrowsing-android-link-stubs.patch # Lumo: removed in ungoogled removal (build #10)
-src-fix/fix-safebrowsing-android-password-reuse.patch
+#src-fix/fix-safebrowsing-android-password-reuse.patch # Lumo: disabled in SB restore (build #25) - guts PasswordReuseDialogViewAndroid so the password-reuse warning dialog never shows. No longer needed: SafeBrowsingPasswordReuseDialogBridge.java and PasswordReuseControllerAndroid exist in stock 155, and with safe_browsing_mode=2 SAFE_BROWSING_AVAILABLE=true makes the patch's bottom-sheet guard equivalent to stock
 #src-fix/fix-held-gms-dangling-deps.patch
 Vanadium/0003-switch-to-fstack-protector-strong.patch
 #Vanadium/0016-disable-seed-based-field-trials.patch
