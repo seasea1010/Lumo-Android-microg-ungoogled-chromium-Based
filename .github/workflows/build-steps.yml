@@ -226,4 +226,3 @@ jobs:
         with:
           subject-path: |
             rel/ChromePublic_${{ inputs.architecture }}.apk
-            rel/ChromePublic_${{ inputs.architecture }}.aab
