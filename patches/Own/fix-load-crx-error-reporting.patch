@@ -1,0 +1,238 @@
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index 6924a2f..ea82391 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -16,6 +16,7 @@
+ #include "base/barrier_closure.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
+ #include "base/memory/ref_counted.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+@@ -64,6 +65,7 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_system.h"
+ #include "extensions/browser/file_highlighter.h"
++#include "extensions/browser/install/crx_install_error.h"
+ #include "extensions/browser/install_verifier.h"
+ #include "extensions/browser/management_policy.h"
+ #include "extensions/browser/manifest_v2_handler.h"
+@@ -1059,6 +1061,41 @@ void DeveloperPrivateLoadUnpackedFunction::Finish(
+   Release();  // Balanced in Run().
+ }
+ 
++namespace {
++
++// Copies the selected .crx file into a new temporary directory and returns
++// the path of the copy; the caller takes ownership of the directory (its
++// path is the copy's parent). The Android file picker hands out content
++// URIs (resolved to virtual document paths by the caller); staging a plain
++// local copy up front guarantees the sandboxed unpacker can read the file,
++// and turns "the picker path could not be read" into a distinct, reportable
++// failure stage. Must run on a thread that may block.
++std::optional<base::FilePath> StageCrxFile(
++    const base::FilePath& source_path) {
++  base::ScopedTempDir temp_dir;
++  if (!temp_dir.CreateUniqueTempDir()) {
++    LOG(ERROR) << "Lumo LoadCRX: failed to create a temporary directory.";
++    return std::nullopt;
++  }
++  base::FilePath staged_path =
++      temp_dir.GetPath().Append(FILE_PATH_LITERAL("lumo-load.crx"));
++  if (!base::CopyFile(source_path, staged_path)) {
++    LOG(ERROR) << "Lumo LoadCRX: failed to read the selected file: "
++               << source_path.value();
++    return std::nullopt;
++  }
++  std::ignore = temp_dir.Take();
++  return staged_path;
++}
++
++void DeleteStagedCrxDir(const base::FilePath& staged_dir) {
++  if (!staged_dir.empty()) {
++    base::DeletePathRecursively(staged_dir);
++  }
++}
++
++}  // namespace
++
+ DeveloperPrivateLoadCRXFunction::DeveloperPrivateLoadCRXFunction() = default;
+ 
+ DeveloperPrivateLoadCRXFunction::~DeveloperPrivateLoadCRXFunction() {
+@@ -1089,6 +1126,16 @@ ExtensionFunction::ResponseAction DeveloperPrivateLoadCRXFunction::Run() {
+         IDS_EXTENSIONS_LOAD_CRX_ERROR_BLOCKED_BY_POLICY)));
+   }
+ 
++  // The extensions page passes the same options object as for loadUnpacked
++  // ({failQuietly: true, populateError: true}). Honor populateError so an
++  // installation failure is reported back as a developer_private::LoadError
++  // and shown in the load error dialog, instead of failing silently.
++  if (has_args() && !args().empty() && args()[0].is_dict()) {
++    const base::DictValue& options = args()[0].GetDict();
++    fail_quietly_ = options.FindBool("failQuietly").value_or(false);
++    populate_error_ = options.FindBool("populateError").value_or(false);
++  }
++
+   ShowSelectFileDialog();
+   AddRef();  // Balanced in Finish.
+   return RespondLater();
+@@ -1125,12 +1172,103 @@ void DeveloperPrivateLoadCRXFunction::FileSelectionCanceled() {
+ 
+ void DeveloperPrivateLoadCRXFunction::StartFileLoad(
+     const base::FilePath file_path) {
++  LOG(WARNING) << "Lumo LoadCRX: selected file: " << file_path.value()
++               << " (fail_quietly=" << fail_quietly_
++               << ", populate_error=" << populate_error_ << ")";
++
++  base::FilePath install_path = file_path;
++#if BUILDFLAG(IS_ANDROID)
++  // The Android SelectFileDialog returns a content URI for the picked file.
++  // Resolve it to a virtual document path that base file operations (and
++  // thus the sandboxed unpacker) can read, mirroring
++  // DeveloperPrivateLoadUnpackedFunction.
++  if (install_path.IsContentUri() || install_path.IsVirtualDocumentPath()) {
++    std::optional<base::FilePath> resolved =
++        base::ResolveToVirtualDocumentPath(install_path);
++    if (!resolved) {
++      OnInstallComplete(file_path,
++                        CrxInstallError(CrxInstallErrorType::OTHER,
++                                        CrxInstallErrorDetail::CANT_LOAD_EXTENSION,
++                                        u"Failed to resolve the selected "
++                                        u"file (it may have been removed)."));
++      return;
++    }
++    install_path = *resolved;
++    LOG(WARNING) << "Lumo LoadCRX: resolved picker path: "
++                 << install_path.value();
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
++
++  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&StageCrxFile, install_path),
++      base::BindOnce(&DeveloperPrivateLoadCRXFunction::OnFileStaged, this,
++                     file_path));
++}
++
++void DeveloperPrivateLoadCRXFunction::OnFileStaged(
++    const base::FilePath& source_path,
++    std::optional<base::FilePath> staged_path) {
++  if (!staged_path) {
++    OnInstallComplete(source_path,
++                      CrxInstallError(CrxInstallErrorType::OTHER,
++                                      CrxInstallErrorDetail::CANT_LOAD_EXTENSION,
++                                      u"Failed to read the selected .crx "
++                                      u"file."));
++    return;
++  }
++  staged_dir_ = staged_path->DirName();
++
+   scoped_refptr<CrxInstaller> installer(
+       CrxInstaller::CreateSilent(browser_context()));
+   installer->set_off_store_install_allow_reason(
+       CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
+-  installer->InstallCrx(file_path);
+-  Finish(NoArguments());
++  // Wait for the real installation result instead of reporting success up
++  // front; the callback is posted to the UI thread when the CrxInstaller
++  // finishes (with std::nullopt on success).
++  installer->AddInstallerCallback(base::BindOnce(
++      &DeveloperPrivateLoadCRXFunction::OnInstallComplete, this, source_path));
++  LOG(WARNING) << "Lumo LoadCRX: installing staged file: "
++               << staged_path->value();
++  installer->InstallCrx(*staged_path);
++}
++
++void DeveloperPrivateLoadCRXFunction::OnInstallComplete(
++    const base::FilePath& source_path,
++    const std::optional<CrxInstallError>& error) {
++  // The staged copy is no longer needed in either case.
++  if (!staged_dir_.empty()) {
++    GetExtensionFileTaskRunner()->PostTask(
++        FROM_HERE, base::BindOnce(&DeleteStagedCrxDir, staged_dir_));
++    staged_dir_.clear();
++  }
++
++  if (!error) {
++    LOG(WARNING) << "Lumo LoadCRX: installation succeeded: "
++                 << source_path.value();
++    Finish(NoArguments());
++    return;
++  }
++
++  LOG(ERROR) << "Lumo LoadCRX: installation failed for "
++             << source_path.value()
++             << ": type=" << static_cast<int>(error->type())
++             << ", detail=" << static_cast<int>(error->detail())
++             << ", message=" << base::UTF16ToUTF8(error->message());
++
++  if (!populate_error_) {
++    Finish(Error(base::UTF16ToUTF8(error->message())));
++    return;
++  }
++
++  // Report the failure as a LoadError so the extensions page shows it in
++  // the load error dialog. Unlike loadUnpacked there is no meaningful
++  // retry for a packaged file (the retry flow reloads an unpacked
++  // directory), so no retry guid or manifest source is attached.
++  developer::LoadError response;
++  response.error = base::UTF16ToUTF8(error->message());
++  response.path =
++      base::UTF16ToUTF8(path_util::PrettifyPath(source_path).LossyDisplayName());
++  Finish(WithArguments(response.ToValue()));
+ }
+ 
+ void DeveloperPrivateLoadCRXFunction::Finish(ResponseValue response_value) {
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index 5e8250d..d6c73f6 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -16,6 +16,7 @@
+ #include "extensions/browser/extension_creator.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/install/crx_install_error.h"
+ #include "extensions/browser/load_error_reporter.h"
+ #include "extensions/browser/webstore_install_result.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -393,9 +394,40 @@ class DeveloperPrivateLoadCRXFunction
+ 
+  private:
+   void ShowSelectFileDialog();
++
++  // Resolves the picker-provided path (a content URI on Android) and stages
++  // a plain local copy of the selected file, so the sandboxed unpacker can
++  // always read it. Continues in OnFileStaged().
+   void StartFileLoad(const base::FilePath file_path);
++
++  // Called on the UI thread with the staged copy of the selected file
++  // (nullopt if staging failed). Starts the actual installation.
++  void OnFileStaged(const base::FilePath& source_path,
++                    std::optional<base::FilePath> staged_path);
++
++  // Called when the installation finishes, successfully or not. Reports the
++  // real result back to the extensions page; also used to report failures
++  // that happen before the installer starts.
++  void OnInstallComplete(const base::FilePath& source_path,
++                         const std::optional<CrxInstallError>& error);
++
+   void Finish(ResponseValue response_value);
+ 
++  // Whether or not we should fail quietly in the event of an install error.
++  // Parsed from the loadCRX options for parity with loadUnpacked; the
++  // CrxInstaller failure path itself only reports through the install
++  // callback, so this currently only feeds diagnostics.
++  bool fail_quietly_ = false;
++
++  // Whether we populate a developer_private::LoadError on install failure,
++  // as opposed to simply passing the message in lastError. The extensions
++  // page passes populateError: true and shows the error in a dialog.
++  bool populate_error_ = false;
++
++  // Temporary directory holding the staged copy of the selected .crx file.
++  // Deleted once the installation completes.
++  base::FilePath staged_dir_;
++
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+ };
+ 

@@ -1,0 +1,85 @@
+diff --git a/chrome/browser/extensions/preinstalled_extensions.cc b/chrome/browser/extensions/preinstalled_extensions.cc
+index 0d681e3..76b63e1 100644
+--- a/chrome/browser/extensions/preinstalled_extensions.cc
++++ b/chrome/browser/extensions/preinstalled_extensions.cc
+@@ -22,6 +22,7 @@
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/version_info/version_info.h"
++#include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
+@@ -88,6 +89,17 @@ class NullLoader : public extensions::ExternalLoader {
+   ~NullLoader() override = default;
+ };
+ 
++// Lumo: profile pref recording that the bundled uBlock Origin development
++// build (see Provider::SetPrefs) has been installed at least once.
++constexpr char kUblockOriginDevPreinstalledPref[] =
++    "lumo.ublock_origin_dev_preinstalled";
++
++// Lumo: extension ID of the uBlock Origin development build, derived from
++// gorhill's signing key. It matches the appid in gorhill's self-hosted
++// update manifest for the Chromium development build.
++constexpr char kUblockOriginDevExtensionId[] =
++    "fkgkibajhfbepljeaefdnfnegdcjomkh";
++
+ }  // namespace
+ 
+ namespace preinstalled_extensions {
+@@ -95,6 +107,7 @@ namespace preinstalled_extensions {
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterIntegerPref(prefs::kPreinstalledExtensionsInstallState,
+                                 kUnknown);
++  registry->RegisterBooleanPref(kUblockOriginDevPreinstalledPref, false);
+ }
+ 
+ // static
+@@ -112,9 +125,12 @@ void Provider::InitProfileState() {
+   //   value is usually set in the master_preferences file.
+   // - If they have already been installed, don't reinstall them.
+ 
+-  preinstalled_extensions_enabled_ =
+-      IsLocaleSupported() && profile_->GetPrefs()->GetString(
+-                                 prefs::kPreinstalledExtensions) == "install";
++  // Lumo: this build has no installer-written master_preferences to opt
++  // the profile in, so enable preinstalled extensions whenever the locale
++  // is supported. (The stock entry remains gated on Google Chrome
++  // branding; the only extension offered unconditionally is the one added
++  // in SetPrefs() below.)
++  preinstalled_extensions_enabled_ = IsLocaleSupported();
+   DCHECK(!perform_new_installation_);
+ 
+   InstallState state =
+@@ -274,6 +290,30 @@ void Provider::SetPrefs(base::DictValue prefs) {
+   }
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
+ 
++  // Lumo: preinstall the uBlock Origin development build. The entry points
++  // at gorhill's self-hosted update manifest -- the same update_url the
++  // extension's own manifest carries -- so the initial download and all
++  // later updates fetch gorhill's signed packages through the standard
++  // external-extension / updater flow, with no install prompt involved.
++  // The offer stops once the extension has been seen installed (recorded
++  // in a profile pref): because this provider installs with
++  // ManifestLocation::kInternal, a user uninstall is not recorded in
++  // ExtensionPrefs' external-uninstall list, and without this gate the
++  // extension would silently come back on the next launch.
++  if (!profile_->GetPrefs()->GetBoolean(kUblockOriginDevPreinstalledPref)) {
++    if (extensions::ExtensionRegistry::Get(profile_)
++            ->enabled_extensions()
++            .Contains(kUblockOriginDevExtensionId)) {
++      profile_->GetPrefs()->SetBoolean(kUblockOriginDevPreinstalledPref,
++                                       true);
++    } else {
++      prefs.SetByDottedPath(
++          std::string(kUblockOriginDevExtensionId) + ".external_update_url",
++          "https://cdn.jsdelivr.net/gh/gorhill/uBlock@master/dist/chromium/"
++          "update-dev.xml");
++    }
++  }
++
+   ExternalProviderImpl::SetPrefs(std::move(prefs));
+ }
+ 

@@ -22,3 +22,6 @@ extension-new-tab-override.patch
 bundle-devtools-ja-locale.patch
 localize-load-crx.patch
 restore-local-password-store.patch
+fix-load-crx-error-reporting.patch
+fix-webstore-install-dialog-crash.patch
+preinstall-ublock-origin-dev.patch
