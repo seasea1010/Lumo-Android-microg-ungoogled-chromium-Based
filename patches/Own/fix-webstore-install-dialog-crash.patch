@@ -1,5 +1,4 @@
 diff --git a/chrome/browser/ui/android/extensions/extension_install_dialog_view_android.cc b/chrome/browser/ui/android/extensions/extension_install_dialog_view_android.cc
-index 8bf04e5..588abbb 100644
 --- a/chrome/browser/ui/android/extensions/extension_install_dialog_view_android.cc
 +++ b/chrome/browser/ui/android/extensions/extension_install_dialog_view_android.cc
 @@ -11,6 +11,7 @@
@@ -10,59 +9,68 @@ index 8bf04e5..588abbb 100644
  #include "chrome/browser/extensions/extension_install_prompt.h"
  #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
  #include "chrome/grit/generated_resources.h"
-@@ -77,7 +78,10 @@ ExtensionInstallDialogViewAndroid::ExtensionInstallDialogViewAndroid(
- 
- ExtensionInstallDialogViewAndroid::~ExtensionInstallDialogViewAndroid() {
+@@ -78,9 +78,25 @@
+   // Java only destroys the object when the dialog is dismissed.
+   ExtensionInstallDialogViewAndroid* self = dialog.get();
    JNIEnv* env = base::android::AttachCurrentThread();
--  Java_ExtensionInstallDialogBridge_clearNativePtr(env, java_object_);
-+  // The Java bridge may not exist if creating it failed in ShowDialog().
-+  if (!java_object_.is_null()) {
-+    Java_ExtensionInstallDialogBridge_clearNativePtr(env, java_object_);
-+  }
- 
-   if (!done_callback_) {
-     return;
-@@ -95,6 +99,21 @@ void ExtensionInstallDialogViewAndroid::ShowDialog(
-   java_object_.Reset(Java_ExtensionInstallDialogBridge_create(
-       env, reinterpret_cast<intptr_t>(this), window_android->GetJavaObject()));
- 
-+  if (java_object_.is_null()) {
+-  self->java_object_.Reset(Java_ExtensionInstallDialogBridge_create(
+-      env, std::move(dialog), window_android));
++  // Capture the result before touching `self`: when create() returns null
++  // it has already destroyed the native object (see below), so writing
++  // into self->java_object_ first would be a use-after-free.
++  base::android::ScopedJavaLocalRef<jobject> java_object =
++      Java_ExtensionInstallDialogBridge_create(env, std::move(dialog),
++                                              window_android);
++  if (java_object.is_null()) {
 +    // The Java bridge could not be created (e.g. the window has no live
-+    // activity or no ModalDialogManager). Abort the install instead of
-+    // crashing on the first JNI call into the null bridge.
++    // activity or no ModalDialogManager). Ownership of the native object
++    // was transferred to Java by the JniUniquePtr argument, and create()
++    // destroys it before returning null, so `self` is already gone and
++    // the done callback already ran from the destructor. Abort instead
++    // of crashing on the first JNI call into the null bridge.
 +    LOG(ERROR) << "Failed to create the Java extension install dialog "
 +                  "bridge; aborting the install prompt.";
-+    std::move(done_callback_)
-+        .Run(ExtensionInstallPrompt::DoneCallbackPayload(
-+            ExtensionInstallPrompt::Result::ABORTED));
-+    // Matches the ownership comment in ShowExtensionInstallDialogAndroid:
-+    // the dialog view deletes itself.
-+    delete this;
 +    return;
 +  }
-+
-   BuildPropertyModel();
-   Java_ExtensionInstallDialogBridge_showDialog(env, java_object_);
++  self->java_object_.Reset(java_object);
+ 
+   self->BuildPropertyModel();
+   Java_ExtensionInstallDialogBridge_showDialog(env, self->java_object_);
  }
-@@ -155,7 +174,12 @@ void ExtensionInstallDialogViewAndroid::BuildPropertyModel() {
+@@ -156,8 +173,17 @@
      auto permissions = prompt_->GetPermissions();
      for (size_t i = 0; i < permissions.permissions.size(); ++i) {
        permissions_text.push_back(permissions.permissions[i]);
--      permissions_details.push_back(permissions.details[i]);
-+      // The Java side indexes the details array by permission index; guard
-+      // against the prompt producing fewer details than permissions so this
-+      // can never read out of bounds.
+-      permissions_visible_details.push_back(permissions.visible_details[i]);
+-      permissions_details.push_back(permissions.collapsed_details[i]);
++      // The Java side indexes the details arrays by permission index;
++      // guard against the prompt producing fewer details than permissions
++      // so this can never read out of bounds.
++      permissions_visible_details.push_back(
++          i < permissions.visible_details.size()
++              ? permissions.visible_details[i]
++              : std::u16string());
 +      permissions_details.push_back(
-+          i < permissions.details.size() ? permissions.details[i]
-+                                         : std::u16string());
++          i < permissions.collapsed_details.size()
++              ? permissions.collapsed_details[i]
++              : std::u16string());
      }
  
      Java_ExtensionInstallDialogBridge_withPermissions(
 diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
-index b9b7055..c8f64db 100644
 --- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
 +++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionInstallDialogBridge.java
-@@ -132,15 +132,19 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+@@ -88,6 +88,9 @@
+         Context context = windowAndroid.getActivity().get();
+         ModalDialogManager modalDialogManager = windowAndroid.getModalDialogManager();
+         if (context == null || modalDialogManager == null) {
++            // Ownership of the native dialog was transferred to us; destroy
++            // it so its done callback runs instead of leaking / hanging.
++            nativeExtensionInstallDialogView.destroy();
+             return null;
+         }
+         return new ExtensionInstallDialogBridge(
+@@ -142,15 +145,19 @@
              @JniType("std::u16string") final String permissionsHideDetails) {
          View contentView = getContentView();
          LinearLayout scrollViewContainer = contentView.findViewById(R.id.scroll_view_container);
@@ -83,13 +91,27 @@ index b9b7055..c8f64db 100644
  
          // Add a row for each permission.
          LayoutInflater inflater = LayoutInflater.from(mContext);
-@@ -154,12 +158,17 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+@@ -164,12 +171,18 @@
  
              // Add the permission's main text.
              TextViewWithLeading mainText = permissionRow.findViewById(R.id.permission_item_text);
 +            if (mainText == null) continue;
              mainText.setText(permissionsText[i]);
  
+             // Add visible details, if existent.
+             TextViewWithLeading visibleDetails =
+                     permissionRow.findViewById(R.id.permission_item_visible_details);
+-            if (permissionsVisibleDetails[i].isEmpty()) {
++            if (visibleDetails == null) {
++                permissionsContainer.addView(permissionRow);
++                continue;
++            }
++            if (i >= permissionsVisibleDetails.length
++                    || permissionsVisibleDetails[i].isEmpty()) {
+                 visibleDetails.setVisibility(View.GONE);
+             } else {
+                 visibleDetails.setText(permissionsVisibleDetails[i]);
+@@ -179,7 +192,11 @@
              // Add toggle to open the permission's details, if existent.
              TextViewWithLeading toggle = permissionRow.findViewById(R.id.permission_item_toggle);
              TextViewWithLeading details = permissionRow.findViewById(R.id.permission_item_details);
@@ -102,7 +124,7 @@ index b9b7055..c8f64db 100644
                  toggle.setVisibility(View.GONE);
                  details.setVisibility(View.GONE);
              } else {
-@@ -198,21 +207,28 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+@@ -218,21 +235,28 @@
              @JniType("std::u16string") final String justificationPlaceholderText) {
          View contentView = getContentView();
          LinearLayout scrollViewContainer = contentView.findViewById(R.id.scroll_view_container);
@@ -133,7 +155,7 @@ index b9b7055..c8f64db 100644
          mJustificationInputText.addTextChangedListener(
                  new EmptyTextWatcher() {
                      @Override
-@@ -237,12 +253,15 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+@@ -289,12 +313,15 @@
              @JniType("std::string") final String storeUrl) {
          View contentView = getContentView();
          LinearLayout webstoreInfoContainer = contentView.findViewById(R.id.webstore_info_container);
@@ -151,7 +173,7 @@ index b9b7055..c8f64db 100644
          }
  
          RatingBar ratingBar = contentView.findViewById(R.id.webstore_rating_bar);
-@@ -252,11 +271,14 @@ public class ExtensionInstallDialogBridge implements ModalDialogProperties.Contr
+@@ -304,11 +331,14 @@
          }
          if (!userCountText.isEmpty()) {
              TextView realUserCountView = contentView.findViewById(R.id.webstore_real_user_count);
@@ -169,7 +191,6 @@ index b9b7055..c8f64db 100644
              storeLink.setVisibility(View.VISIBLE);
              storeLink.setOnClickListener(
 diff --git a/chrome/browser/ui/extensions/extension_install_ui_android.cc b/chrome/browser/ui/extensions/extension_install_ui_android.cc
-index c4ef3f4..6c09d78 100644
 --- a/chrome/browser/ui/extensions/extension_install_ui_android.cc
 +++ b/chrome/browser/ui/extensions/extension_install_ui_android.cc
 @@ -8,8 +8,9 @@
@@ -191,7 +212,7 @@ index c4ef3f4..6c09d78 100644
  #include "extensions/common/extension.h"
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "ui/base/models/dialog_model.h"
-@@ -158,6 +160,10 @@ void ExtensionInstallUIAndroid::OnInstallSuccess(
+@@ -157,6 +159,10 @@
  
  void ExtensionInstallUIAndroid::OnInstallFailure(
      const extensions::CrxInstallError& error) {

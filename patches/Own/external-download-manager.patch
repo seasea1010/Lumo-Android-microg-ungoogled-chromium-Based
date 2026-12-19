@@ -6,7 +6,7 @@ behind a switch in Settings > Downloads. Nothing is offered while the switch is 
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/DownloadController.java b/chrome/android/java/src/org/chromium/chrome/browser/download/DownloadController.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/download/DownloadController.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/download/DownloadController.java
-@@ -4,14 +4,24 @@
+@@ -4,6 +4,10 @@
  
  package org.chromium.chrome.browser.download;
  
@@ -14,14 +14,15 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
 +import android.content.Context;
 +import android.content.Intent;
 +import android.content.pm.ResolveInfo;
-+import android.net.Uri;
-+import android.text.TextUtils;
-+
- import org.jni_zero.CalledByNative;
+ import android.net.Uri;
+ import android.text.TextUtils;
+ 
+@@ -13,11 +17,14 @@
  import org.jni_zero.JniType;
  import org.jni_zero.NativeMethods;
  
 +import org.chromium.base.ContextUtils;
+ import org.chromium.base.StrictModeContext;
  import org.chromium.build.annotations.NullMarked;
  import org.chromium.build.annotations.Nullable;
  import org.chromium.chrome.browser.pdf.PdfPage;
@@ -31,7 +32,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.tab.Tab;
  import org.chromium.chrome.browser.tab.TabObserver;
-@@ -100,6 +110,43 @@
+@@ -179,6 +186,43 @@
       *
       * @param info Download information about the download.
       */
@@ -78,7 +79,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
 diff --git a/chrome/browser/download/android/download_controller.cc b/chrome/browser/download/android/download_controller.cc
 --- a/chrome/browser/download/android/download_controller.cc
 +++ b/chrome/browser/download/android/download_controller.cc
-@@ -359,6 +359,19 @@
+@@ -419,6 +419,19 @@
  }
  
  void DownloadController::OnDownloadStarted(DownloadItem* download_item) {
@@ -114,16 +115,16 @@ diff --git a/chrome/browser/download/android/java/res/xml/download_preferences.x
 diff --git a/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/settings/DownloadSettings.java b/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/settings/DownloadSettings.java
 --- a/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/settings/DownloadSettings.java
 +++ b/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/settings/DownloadSettings.java
-@@ -20,6 +20,8 @@
- import org.chromium.chrome.browser.download.MimeUtils;
+@@ -22,6 +22,8 @@
  import org.chromium.chrome.browser.download.R;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
  import org.chromium.chrome.browser.pdf.PdfUtils;
 +import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 +import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
  import org.chromium.chrome.browser.preferences.Pref;
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
-@@ -38,11 +40,13 @@
+@@ -40,11 +42,13 @@
      public static final String PREF_LOCATION_CHANGE = "location_change";
      public static final String PREF_LOCATION_PROMPT_ENABLED = "location_prompt_enabled";
      public static final String PREF_AUTO_OPEN_PDF_ENABLED = "auto_open_pdf_enabled";
@@ -137,7 +138,7 @@ diff --git a/chrome/browser/download/android/java/src/org/chromium/chrome/browse
      private final SettableMonotonicObservableSupplier<String> mPageTitle =
              ObservableSuppliers.createMonotonic();
  
-@@ -70,6 +74,12 @@
+@@ -72,6 +76,12 @@
          mLocationChangePref = (DownloadLocationPreference) findPreference(PREF_LOCATION_CHANGE);
          mLocationChangePref.setDownloadLocationHelper(new DownloadLocationHelperImpl(getProfile()));
  
@@ -150,10 +151,11 @@ diff --git a/chrome/browser/download/android/java/src/org/chromium/chrome/browse
          mAutoOpenPdfEnabledPref =
                  (ChromeSwitchPreference) findPreference(PREF_AUTO_OPEN_PDF_ENABLED);
          if (shouldEnableAutoOpenPdf(getProfile())) {
-@@ -123,6 +133,14 @@
+@@ -133,6 +143,14 @@
+ 
      private void updateDownloadSettings() {
          mLocationChangePref.updateSummary();
- 
++
 +        if (mExternalDownloadManagerPref != null) {
 +            mExternalDownloadManagerPref.setChecked(
 +                    ChromeSharedPreferences.getInstance()
@@ -161,11 +163,10 @@ diff --git a/chrome/browser/download/android/java/src/org/chromium/chrome/browse
 +                                    ChromePreferenceKeys.DOWNLOAD_EXTERNAL_DOWNLOAD_MANAGER,
 +                                    false));
 +        }
-+
-         if (DownloadDialogBridge.isLocationDialogManaged(getProfile())) {
-             // Location prompt can be controlled by the enterprise policy.
-             mLocationPromptEnabledPref.setChecked(
-@@ -157,6 +175,11 @@
+ 
+         boolean isLocationDialogManaged =
+                 DownloadDialogBridge.isLocationDialogManaged(getProfile());
+@@ -176,6 +194,11 @@
                  DownloadDialogBridge.setPromptForDownloadAndroid(
                          getProfile(), DownloadPromptStatus.DONT_SHOW);
              }
@@ -180,7 +181,7 @@ diff --git a/chrome/browser/download/android/java/src/org/chromium/chrome/browse
 diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 --- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 +++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-@@ -387,6 +387,8 @@
+@@ -386,6 +386,8 @@
              "Chrome.Extensions.StoreDesktopSiteSeeded3";
  
      public static final String DOWNLOAD_AUTO_RESUMPTION_ATTEMPT_LEFT = "ResumptionAttemptLeft";
@@ -189,7 +190,7 @@ diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/bro
      public static final String DOWNLOAD_FOREGROUND_SERVICE_OBSERVERS = "ForegroundServiceObservers";
      public static final String DOWNLOAD_IS_DOWNLOAD_HOME_ENABLED =
              "org.chromium.chrome.browser.download.IS_DOWNLOAD_HOME_ENABLED";
-@@ -1264,6 +1266,7 @@
+@@ -1266,6 +1268,7 @@
                  DEPRECATED_HOMEPAGE_LOCATION_POLICY,
                  DEPRECATED_HOMEPAGE_PARTNER_CUSTOMIZED_DEFAULT_URI,
                  DEVICE_LOCK_SHOW_ALERT_IF_REMOVED,
@@ -200,7 +201,7 @@ diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/bro
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4499,6 +4499,12 @@
+@@ -4668,6 +4668,12 @@
        <message name="IDS_MENU_TASK_MANAGER" desc="Menu item to show the task manager. [CHAR_LIMIT=27]">
          Task manager
        </message>

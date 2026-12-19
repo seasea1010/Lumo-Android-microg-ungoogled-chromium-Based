@@ -345,7 +345,10 @@ grep -q "is_desktop_android_thorium" src/build/config/chrome_build.gni \
 grep -q "base::FEATURE_ENABLED_BY_DEFAULT" \
   <(sed -n '/kEnableExtensionsAndroid/,/^#endif/p' src/extensions/common/extension_features.cc) \
   || { echo "FATAL: extensions not enabled by default"; exit 1; }
-grep -q '!command_line.HasSwitch("extension-mime-request-handling")' \
+# Chromium 159 removed the "extension-mime-request-handling" switch this
+# used to key off; enable-crx-install-by-default now allows off-store
+# installs directly in IsOffstoreInstallAllowed.
+grep -q 'allow off-store (CRX) installs by default' \
   src/chrome/browser/extensions/extension_management.cc \
   || { echo "FATAL: CRX install not enabled by default"; exit 1; }
 grep -q "StartUpdateCheck(std::move(fetch))" src/extensions/browser/updater/extension_downloader.cc \

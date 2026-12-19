@@ -6,7 +6,7 @@ in error, locking developer mode and extension installs.
 diff --git a/chrome/browser/policy/configuration_policy_handler_list_factory.cc b/chrome/browser/policy/configuration_policy_handler_list_factory.cc
 --- a/chrome/browser/policy/configuration_policy_handler_list_factory.cc
 +++ b/chrome/browser/policy/configuration_policy_handler_list_factory.cc
-@@ -3434,7 +3434,6 @@
+@@ -3545,7 +3545,6 @@
        key::kExtensionUnpublishedAvailability,
        extensions::pref_names::kExtensionUnpublishedAvailability,
        /*min=*/0, /*max=*/1, /*clamp=*/false));
@@ -17,7 +17,7 @@ diff --git a/chrome/browser/policy/configuration_policy_handler_list_factory.cc 
 diff --git a/chrome/browser/supervised_user/supervised_user_browser_utils.cc b/chrome/browser/supervised_user/supervised_user_browser_utils.cc
 --- a/chrome/browser/supervised_user/supervised_user_browser_utils.cc
 +++ b/chrome/browser/supervised_user/supervised_user_browser_utils.cc
-@@ -96,11 +96,7 @@
+@@ -97,11 +97,7 @@
  }
  
  bool AreExtensionsPermissionsEnabled(Profile* profile) {
@@ -42,31 +42,34 @@ diff --git a/components/signin/public/android/java/src/org/chromium/components/s
              try {
                  boolean hasFeature = mAccountManager
                          .hasFeatures(toDelegateAccount(account), new String[] {capability},
-@@ -367,6 +370,11 @@
+@@ -365,6 +368,11 @@
+             }
+         }
          return AccountManagerDelegate.CapabilityResponse.EXCEPTION;
-     }
- 
++    }
++
 +    private static boolean isParentalControlsCapability(String capability) {
 +        String name = AccountCapabilitiesConstants.IS_SUBJECT_TO_PARENTAL_CONTROLS_CAPABILITY_NAME;
 +        return name.equals(capability) || name.endsWith("/" + capability);
-+    }
-+
+     }
+ 
      @SuppressLint("MissingPermission")
-     @Override
-     public void createAddAccountIntent(
 diff --git a/components/supervised_user/core/browser/child_account_service.cc b/components/supervised_user/core/browser/child_account_service.cc
 --- a/components/supervised_user/core/browser/child_account_service.cc
 +++ b/components/supervised_user/core/browser/child_account_service.cc
-@@ -60,6 +60,12 @@
- ChildAccountService::~ChildAccountService() = default;
- 
- void ChildAccountService::Init() {
+@@ -52,6 +52,15 @@
+       prefs::kSupervisedUserId,
+       BindRepeating(&ChildAccountService::OnSupervisionStatusChanged,
+                     base::Unretained(this)));
++  // Lumo: if no account is signed in but parental controls are still
++  // recorded in prefs (e.g. the account was removed outside Chrome), clear
++  // them instead of leaving the profile locked as a supervised child.
 +  if (identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
 +          .IsEmpty() &&
 +      IsSubjectToParentalControls(user_prefs_.get())) {
 +    DisableParentalControls(user_prefs_.get());
 +  }
 +
-   std::move(check_user_child_status_callback_)
-       .Run(supervised_user::IsSubjectToParentalControls(user_prefs_.get()));
+   OnSupervisionStatusChanged();
  
+   identity_manager_observer_.Observe(identity_manager);

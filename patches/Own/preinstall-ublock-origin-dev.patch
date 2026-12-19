@@ -1,5 +1,4 @@
 diff --git a/chrome/browser/extensions/preinstalled_extensions.cc b/chrome/browser/extensions/preinstalled_extensions.cc
-index 0d681e3..76b63e1 100644
 --- a/chrome/browser/extensions/preinstalled_extensions.cc
 +++ b/chrome/browser/extensions/preinstalled_extensions.cc
 @@ -22,6 +22,7 @@
@@ -10,7 +9,7 @@ index 0d681e3..76b63e1 100644
  #include "extensions/browser/extensions_browser_client.h"
  #include "extensions/buildflags/buildflags.h"
  #include "extensions/common/constants.h"
-@@ -88,6 +89,17 @@ class NullLoader : public extensions::ExternalLoader {
+@@ -88,6 +89,17 @@
    ~NullLoader() override = default;
  };
  
@@ -28,7 +27,7 @@ index 0d681e3..76b63e1 100644
  }  // namespace
  
  namespace preinstalled_extensions {
-@@ -95,6 +107,7 @@ namespace preinstalled_extensions {
+@@ -95,6 +107,7 @@
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterIntegerPref(prefs::kPreinstalledExtensionsInstallState,
                                  kUnknown);
@@ -36,7 +35,7 @@ index 0d681e3..76b63e1 100644
  }
  
  // static
-@@ -112,9 +125,12 @@ void Provider::InitProfileState() {
+@@ -112,9 +125,12 @@
    //   value is usually set in the master_preferences file.
    // - If they have already been installed, don't reinstall them.
  
@@ -49,10 +48,10 @@ index 0d681e3..76b63e1 100644
 +  // branding; the only extension offered unconditionally is the one added
 +  // in SetPrefs() below.)
 +  preinstalled_extensions_enabled_ = IsLocaleSupported();
-   DCHECK(!perform_new_installation_);
+   CHECK(!perform_new_installation_, base::NotFatalUntil::M161);
  
    InstallState state =
-@@ -274,6 +290,30 @@ void Provider::SetPrefs(base::DictValue prefs) {
+@@ -274,6 +290,30 @@
    }
  #endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
  

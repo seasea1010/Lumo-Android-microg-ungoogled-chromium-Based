@@ -2,7 +2,7 @@
 
 作成日: 2026-11-22
 取り込み先リポジトリ: `seasea1010/Lumo-Android-microg-ungoogled-chromium-Based`
-土台: bearinmindcat/microg-ungoogled-chromium @ `6f8014b`（Chromium 155.0.8059.39 / ungoogled-chromium 155.0.8059.39-1）
+土台: bearinmindcat/microg-ungoogled-chromium @ `6f8014b`（Chromium 152.0.7977.82 / ungoogled-chromium 152.0.7977.82-4）。155.0.8059.39 への更新は土台ではなくこちらで自前リベースしたもの。2026-12-19 に Chromium 159.0.8154.112 へ自前リベース（ungoogled-chromium 159.0.8154.58-1、`.build_config` が版の正本）
 
 ## 現在の状態： 土台ファイルのコピー実施済み（2026-11-22、オーナー了承済み）
 

@@ -16,7 +16,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCo
  import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
  import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeStateProvider;
  import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
-@@ -627,6 +629,12 @@
+@@ -618,6 +620,12 @@
              applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_OptOutEdgeToEdge);
          }
  
@@ -32,7 +32,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCo
 diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 --- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
 +++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
-@@ -406,6 +406,8 @@
+@@ -423,6 +423,8 @@
      public static final String FEED_PREVIOUS_WIDESCREEN_STATE =
              "Chrome.Feed.PreviousWidescreenState";
  
@@ -41,7 +41,7 @@ diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/bro
      public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
      // BACKUP_FLOW_SIGNIN_ACCOUNT_NAME used to be employed for the FRE too, thus the "first_run_"
      // prefix. The string should NOT be changed without some sort of migration.
-@@ -1174,6 +1176,7 @@
+@@ -1198,6 +1200,7 @@
      @CheckDiscard("Validation is performed in tests and in debug builds.")
      static List<String> getKeysInUse() {
          return Arrays.asList(
@@ -52,7 +52,7 @@ diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/bro
 diff --git a/chrome/browser/ui/android/night_mode/BUILD.gn b/chrome/browser/ui/android/night_mode/BUILD.gn
 --- a/chrome/browser/ui/android/night_mode/BUILD.gn
 +++ b/chrome/browser/ui/android/night_mode/BUILD.gn
-@@ -34,7 +34,9 @@
+@@ -35,7 +35,9 @@
      "//chrome/browser/flags:java",
      "//chrome/browser/preferences:java",
      "//chrome/browser/profiles/android:java",
@@ -78,34 +78,40 @@ diff --git a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences
 diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
 --- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
 +++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
-@@ -6,6 +6,7 @@
+@@ -4,6 +4,7 @@
  
- import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.UI_THEME_SETTING;
+ package org.chromium.chrome.browser.night_mode.settings;
  
 +import android.app.Activity;
  import android.content.Context;
  import android.os.Bundle;
  
-@@ -23,9 +24,15 @@
+@@ -13,13 +14,20 @@
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+ import org.chromium.chrome.browser.night_mode.NightModeUtils;
+ import org.chromium.chrome.browser.night_mode.R;
  import org.chromium.chrome.browser.night_mode.ThemeType;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
  import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
 +import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
- import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
  import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
-+import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+ import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 +import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 +import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 +import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.SnackbarManageable;
- import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 +import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
  import org.chromium.components.browser_ui.settings.CustomDividerFragment;
  import org.chromium.components.browser_ui.settings.SettingsUtils;
  import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
-@@ -45,6 +52,27 @@
+@@ -36,6 +44,27 @@
+ 
      private final SettableMonotonicObservableSupplier<String> mPageTitle =
              ObservableSuppliers.createMonotonic();
- 
++
 +    private static final int RESTART_SNACKBAR_DURATION_MS = 10000;
 +
 +    private void showRestartSnackbar() {
@@ -126,36 +132,36 @@ diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/b
 +                        .setAction(getString(R.string.relaunch), null)
 +                        .setDuration(RESTART_SNACKBAR_DURATION_MS));
 +    }
-+
+ 
      @Override
      public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
-         SettingsUtils.addPreferencesFromResource(this, R.xml.theme_preferences);
-@@ -75,6 +103,21 @@
+@@ -64,6 +93,22 @@
+                     NightModeUtils.setThemeSetting((int) newValue);
                      return true;
                  });
- 
++
 +        ChromeSwitchPreference pureBlack =
 +                (ChromeSwitchPreference) findPreference("pure_black");
 +        if (pureBlack != null) {
 +            pureBlack.setChecked(
-+                    sharedPreferencesManager.readBoolean(
-+                            ChromePreferenceKeys.PURE_BLACK, true));
++                    ChromeSharedPreferences.getInstance()
++                            .readBoolean(ChromePreferenceKeys.PURE_BLACK, true));
 +            pureBlack.setOnPreferenceChangeListener(
 +                    (preference, newValue) -> {
-+                        sharedPreferencesManager.writeBoolean(
-+                                ChromePreferenceKeys.PURE_BLACK, (boolean) newValue);
++                        ChromeSharedPreferences.getInstance()
++                                .writeBoolean(
++                                        ChromePreferenceKeys.PURE_BLACK, (boolean) newValue);
 +                        showRestartSnackbar();
 +                        return true;
 +                    });
 +        }
-+
-         // TODO(crbug.com/40198953): Notify feature engagement system that settings were opened.
-         // Record entry point metrics if this fragment is freshly created.
-         if (savedInstanceState == null) {
+ 
+         if (ChromeFeatureList.isEnabled(
+                 ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)) {
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -1025,6 +1025,15 @@
+@@ -1126,6 +1126,15 @@
        </if>
  
        <!-- Themes settings -->

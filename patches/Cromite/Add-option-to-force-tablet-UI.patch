@@ -73,12 +73,12 @@ License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 @@ -9,6 +9,8 @@ import android.content.Context;
  import org.chromium.build.annotations.NullMarked;
  import org.chromium.build.annotations.Nullable;
- import org.chromium.chrome.browser.dom_distiller.DomDistillerServiceFactory;
+ import org.chromium.chrome.browser.image_descriptions.ImageDescriptionsController;
 +import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 +import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
- import org.chromium.chrome.browser.image_descriptions.ImageDescriptionsController;
  import org.chromium.chrome.browser.preferences.Pref;
  import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.reader_mode.ReaderModeServiceFactory;
 @@ -64,6 +66,25 @@ public class ChromeAccessibilitySettings
          }
      }

@@ -8,8 +8,8 @@ setup used for Lumo needs no such step.
 ---
 --- a/chrome/android/chrome_public_apk_tmpl.gni
 +++ b/chrome/android/chrome_public_apk_tmpl.gni
-@@ -29,6 +29,7 @@ declare_args() {
-   if (use_stable_package_name_for_trichrome) {
+@@ -28,8 +28,9 @@ declare_args() {
+   if (use_stable_package_name) {
      chrome_public_manifest_package += ".stable"
    } else if (android_channel != "default") {
      chrome_public_manifest_package += "." + android_channel

@@ -1,0 +1,90 @@
+diff --git a/chrome/browser/password_manager/factories/password_store_backend_factory.cc b/chrome/browser/password_manager/factories/password_store_backend_factory.cc
+index 106928a..bf33e60 100644
+--- a/chrome/browser/password_manager/factories/password_store_backend_factory.cc
++++ b/chrome/browser/password_manager/factories/password_store_backend_factory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/password_manager/factories/password_store_backend_factory.h"
+ 
++#include "base/logging.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
+@@ -72,9 +73,21 @@ CreatePasswordStoreBackend(
+ #if !BUILDFLAG(IS_ANDROID)
+   CHECK(affiliation_service);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+-  auto affiliated_match_helper =
+-      std::make_unique<password_manager::AffiliatedMatchHelper>(
+-          affiliation_service);
++  // Lumo: on Android there is no AffiliationService (the caller passes
++  // nullptr), and AffiliatedMatchHelper dereferences it unconditionally in
++  // GetLogins(), which crashed the browser whenever a web input field was
++  // focused. Pass no helper instead; GetLoginsWithAffiliationsRequestHandler
++  // already handles a null helper by returning exact and PSL matches only.
++  std::unique_ptr<password_manager::AffiliatedMatchHelper>
++      affiliated_match_helper;
++  if (affiliation_service) {
++    affiliated_match_helper =
++        std::make_unique<password_manager::AffiliatedMatchHelper>(
++            affiliation_service);
++  } else {
++    LOG(ERROR) << "Lumo: no AffiliationService available; affiliation-based "
++                  "password matching is disabled for this store.";
++  }
+   return std::make_unique<password_manager::PasswordStoreBuiltInBackend>(
+       std::move(login_db), behavior, prefs, os_crypt_async,
+       std::move(affiliated_match_helper));
+diff --git a/components/password_manager/core/browser/affiliation/affiliated_match_helper.cc b/components/password_manager/core/browser/affiliation/affiliated_match_helper.cc
+index f3e0434..74caf54 100644
+--- a/components/password_manager/core/browser/affiliation/affiliated_match_helper.cc
++++ b/components/password_manager/core/browser/affiliation/affiliated_match_helper.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/barrier_callback.h"
+ #include "base/barrier_closure.h"
++#include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/strong_alias.h"
+@@ -111,6 +112,14 @@ AffiliatedMatchHelper::~AffiliatedMatchHelper() = default;
+ void AffiliatedMatchHelper::GetAffiliatedAndGroupedRealms(
+     const PasswordFormDigest& observed_form,
+     AffiliatedRealmsCallback result_callback) {
++  if (!affiliation_service_) {
++    // Lumo: no AffiliationService on Android; see
++    // password_store_backend_factory.cc. Never dereference nullptr.
++    LOG(ERROR) << "Lumo: AffiliatedMatchHelper without AffiliationService; "
++                  "returning no affiliated realms.";
++    std::move(result_callback).Run({}, {});
++    return;
++  }
+   if (!IsValidWebCredential(observed_form)) {
+     std::move(result_callback).Run({}, {});
+     return;
+@@ -138,6 +147,12 @@ void AffiliatedMatchHelper::InjectAffiliationAndBrandingInformation(
+     base::OnceCallback<void(base::expected<std::vector<StoredCredential>,
+                                            PasswordStoreBackendError>)>
+         result_callback) {
++  if (!affiliation_service_) {
++    LOG(ERROR) << "Lumo: AffiliatedMatchHelper without AffiliationService; "
++                  "skipping affiliation/branding injection.";
++    std::move(result_callback).Run(std::move(forms));
++    return;
++  }
+   std::vector<StoredCredential*> android_credentials;
+   for (auto& form : forms) {
+     if (IsValidAndroidCredential(form)) {
+@@ -167,6 +182,12 @@ void AffiliatedMatchHelper::InjectAffiliationAndBrandingInformation(
+ 
+ void AffiliatedMatchHelper::GetPSLExtensions(
+     base::OnceCallback<void(const base::flat_set<std::string>&)> callback) {
++  if (!affiliation_service_) {
++    LOG(ERROR) << "Lumo: AffiliatedMatchHelper without AffiliationService; "
++                  "returning no PSL extensions.";
++    std::move(callback).Run({});
++    return;
++  }
+   if (psl_extensions_.has_value()) {
+     std::move(callback).Run(psl_extensions_.value());
+     return;

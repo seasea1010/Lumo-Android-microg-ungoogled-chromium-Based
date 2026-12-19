@@ -29,10 +29,10 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
  /**
   * This is the main activity for ChromeMobile when not running in document mode. All the tabs are
   * accessible via a chrome specific tab switching UI.
-@@ -4683,6 +4685,8 @@ public class ChromeTabbedActivity extend
-                     .closeTabs(
-                             TabClosureParams.closeTab(currentTab).build(), /* allowDialog= */ true);
-             RecordUserAction.record("MobileTabClosed");
+@@ -4854,6 +4856,8 @@ public class ChromeTabbedActivity extend
+             getTabCreator(getCurrentTabModel().isIncognito())
+                     .createNewTab(params, TabLaunchType.FROM_CHROME_UI, currentTab);
+             RecordUserAction.record("MobileMenuChromeWebstore");
 +        } else if (id == R.id.exit_id) {
 +            ApplicationLifetime.terminate(false);
          } else if (id == R.id.close_all_tabs_menu_id) {
@@ -48,8 +48,9 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
  import org.chromium.chrome.browser.ChromeActivitySessionTracker;
  import org.chromium.chrome.browser.ChromeApplicationImpl;
  import org.chromium.chrome.browser.ChromeKeyboardVisibilityDelegate;
-@@ -3008,6 +3009,11 @@ public abstract class ChromeActivity ext
-             return true;
+@@ -3103,7 +3104,12 @@ public abstract class ChromeActivity ext
+         if (id == R.id.quit_chrome && !fromMenu) {
+             return ConfirmQuitHelper.getInstance().handleQuitRequest(this);
          }
  
 +        if (id == R.id.exit_id) {
@@ -57,9 +58,9 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 +            return true;
 +        }
 +
-         if (id == R.id.update_menu_id) {
-             UpdateMenuItemHelper.getInstance(
-                             getProfileProviderSupplier().get().getOriginalProfile())
+         final Tab currentTab = getActivityTab();
+ 
+         if (id == R.id.help_id) {
 --- a/chrome/android/java/src/org/chromium/chrome/browser/init/ChromeLifetimeController.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ChromeLifetimeController.java
 @@ -20,6 +20,7 @@ import org.chromium.build.annotations.Mo

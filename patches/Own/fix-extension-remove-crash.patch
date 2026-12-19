@@ -6,8 +6,8 @@ removing an extension made it delete a row from its already-cleared list.
 diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
 --- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
 +++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
-@@ -72,6 +72,16 @@
-         Instance().mObserver = observer;
+@@ -52,6 +52,16 @@
+                                 toolbarBridge.getNativePtr());
      }
  
 +    public void removeObserver(ChromeAndroidTask task, Observer observer) {
@@ -21,12 +21,12 @@ diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/b
 +    }
 +
      @Override
-     public void onAddedToTask(ChromeAndroidTaskFeature.InitInfo initInfo) {
-         assert mTask != null;
+     public void destroy() {
+         mNative.destroy();
 diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsMenuMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsMenuMediator.java
 --- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsMenuMediator.java
 +++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsMenuMediator.java
-@@ -192,6 +192,7 @@
+@@ -196,6 +196,7 @@
      /** Destroys the mediator. */
      @Override
      public void destroy() {
@@ -34,7 +34,7 @@ diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/brow
          mMainPageModel.set(ExtensionsMenuProperties.SITE_SETTINGS_TOGGLE_CLICK_LISTENER, null);
          mSitePermissionsPageModel.set(SitePermissionsPageProperties.BACK_CLICK_LISTENER, null);
          // The task-owned bridge is destroyed with its ChromeAndroidTask feature.
-@@ -231,6 +232,11 @@
+@@ -236,6 +237,11 @@
              return;
          }
  
@@ -43,10 +43,10 @@ diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/brow
 +            return;
 +        }
 +
-         ExtensionsMenuTypes.MenuEntryState entry = mMenuBridge.getMenuEntry(actionIndex);
+         MenuEntryState entry = mMenuBridge.getMenuEntry(actionIndex);
          mActionModels.add(actionIndex, createMenuItem(entry));
  
-@@ -241,6 +247,7 @@
+@@ -246,6 +252,7 @@
      public void onActionIconUpdated(int actionIndex) {
          if (getCurrentPage() == ExtensionsMenuProperties.Page.MAIN) {
              // Update the icon for the extension entry in the main page.
@@ -54,7 +54,7 @@ diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/brow
              PropertyModel model = mActionModels.get(actionIndex).model;
              if (model == null) {
                  return;
-@@ -267,7 +274,10 @@
+@@ -272,7 +279,10 @@
      public void onActionRemoved(int actionIndex) {
          if (getCurrentPage() == ExtensionsMenuProperties.Page.MAIN) {
              // Remove the menu entry for the extension when main page is opened.

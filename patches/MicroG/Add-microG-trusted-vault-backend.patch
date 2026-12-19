@@ -68,17 +68,17 @@ diff --git a/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sy
 index d058cef..8bf3b2a 100644
 --- a/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java
 +++ b/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java
-@@ -29,7 +29,9 @@ import org.chromium.components.signin.base.CoreAccountInfo;
+@@ -31,7 +31,9 @@ import org.chromium.components.signin.base.CoreAccountInfo;
  import org.chromium.components.sync.BookmarksLimitExceededHelpClickedSource;
  import org.chromium.components.sync.SyncService;
  import org.chromium.components.sync.UserActionableError;
 +import org.chromium.components.trusted_vault.LumoErrorReporter;
+ import org.chromium.components.trusted_vault.SecurityDomainId;
  import org.chromium.components.trusted_vault.TrustedVaultClient;
 +import org.chromium.components.trusted_vault.TrustedVaultFailureException;
  import org.chromium.components.trusted_vault.TrustedVaultUserActionTriggerForUMA;
- 
- import java.lang.annotation.Retention;
-@@ -222,6 +224,16 @@ public class SyncSettingsUtils {
+ import org.chromium.google_apis.gaia.GoogleServiceAuthError;
+@@ -209,6 +211,16 @@ public class SyncSettingsUtils {
                              requestCode,
                              ": ",
                              assumeNonNull(exception));
@@ -95,7 +95,7 @@ index d058cef..8bf3b2a 100644
                  });
      }
  
-@@ -236,6 +248,10 @@ public class SyncSettingsUtils {
+@@ -223,6 +235,10 @@ public class SyncSettingsUtils {
       */
      public static void openTrustedVaultKeyRetrievalDialog(
              Fragment fragment, CoreAccountInfo accountInfo, int requestCode) {
@@ -103,16 +103,19 @@ index d058cef..8bf3b2a 100644
 +        // fetch against microG) are surfaced now that the user is interacting with the sync
 +        // settings screen.
 +        LumoErrorReporter.showPendingIfAny(fragment.getContext());
-         TrustedVaultClient.get()
+         TrustedVaultClient.get(SecurityDomainId.CHROME_SYNC)
                  .recordKeyRetrievalTrigger(TrustedVaultUserActionTriggerForUMA.SETTINGS);
          openTrustedVaultDialogForPendingIntent(
 diff --git a/components/trusted_vault/android/BUILD.gn b/components/trusted_vault/android/BUILD.gn
 index 6f52d4a..f51c9a5 100644
 --- a/components/trusted_vault/android/BUILD.gn
 +++ b/components/trusted_vault/android/BUILD.gn
-@@ -8,7 +8,22 @@ import("//third_party/jni_zero/jni_zero.gni")
+@@ -8,10 +8,25 @@ import("//third_party/jni_zero/jni_zero.gni")
  android_library("java") {
-   srcjar_deps = [ ":jni_headers" ]
+   srcjar_deps = [
+     ":java_enums",
+     ":jni_headers",
+   ]
    sources = [
 +    "java/src/com/google/android/gms/auth/folsom/SharedKey.java",
 +    "java/src/com/google/android/gms/auth/folsom/internal/IKeyRetrievalCallback.java",
@@ -2036,19 +2039,19 @@ diff --git a/components/trusted_vault/android/java/src/org/chromium/components/t
 index ad05249..449bd88 100644
 --- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultClient.java
 +++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultClient.java
-@@ -168,11 +168,7 @@ public class TrustedVaultClient {
-      */
-     public static TrustedVaultClient get() {
-         if (sInstance == null) {
--            TrustedVaultClient.Backend backend =
--                    ServiceLoaderUtil.maybeCreate(TrustedVaultClient.Backend.class);
--            if (backend == null) {
--                backend = new TrustedVaultClient.EmptyBackend();
--            }
-+            TrustedVaultClient.Backend backend = new MicroGTrustedVaultBackend();
-             sInstance = new TrustedVaultClient(backend);
+@@ -273,7 +273,9 @@ public class TrustedVaultClient {
+     private static Backend createBackend(@SecurityDomainId int securityDomainId) {
+-        BackendFactory factory = ServiceLoaderUtil.maybeCreate(BackendFactory.class);
+-        if (factory != null) {
+-            return factory.createBackend(securityDomainId);
++        // Lumo: the microG Folsom service serves the "chromesync" security domain, so
++        // only that domain gets the microG backend; other domains keep the empty
++        // backend instead of receiving sync keys.
++        if (securityDomainId == SecurityDomainId.CHROME_SYNC) {
++            return new MicroGTrustedVaultBackend();
          }
-         return sInstance;
+         return new EmptyBackend();
+     }
 diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultFailureException.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultFailureException.java
 new file mode 100644
 index 0000000..a2ecf03

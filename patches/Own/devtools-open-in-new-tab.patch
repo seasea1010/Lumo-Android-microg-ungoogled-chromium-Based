@@ -7,28 +7,28 @@ the menu open, and checkbox rows without an icon line up with the other menu row
 diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
 --- a/chrome/android/java/res/values/ids.xml
 +++ b/chrome/android/java/res/values/ids.xml
-@@ -43,6 +43,8 @@
-     <item type="id" name="focus_and_clear_url_bar" />
-     <item type="id" name="focus_bookmarks" />
-     <item type="id" name="focus_url_bar" />
-+    <item type="id" name="dev_tools_new_tab_id" />
+@@ -41,6 +41,8 @@
+     <item type="id" name="dev_tools" />
+     <item type="id" name="dev_tools_console" />
+     <item type="id" name="dev_tools_inspect" />
 +    <item type="id" name="dev_tools_new_tab_check_id" />
-     <item type="id" name="open_recently_closed_tab" />
-     <item type="id" name="open_tab_strip_context_menu" />
-     <item type="id" name="print_id" />
++    <item type="id" name="dev_tools_new_tab_id" />
+     <item type="id" name="esc_key" />
+     <item type="id" name="feedback_form" />
+     <item type="id" name="focus_and_clear_url_bar" />
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
-@@ -202,6 +202,7 @@
+@@ -212,6 +212,7 @@
  import org.chromium.chrome.browser.tab.TabState;
  import org.chromium.chrome.browser.tab.TabUtils;
  import org.chromium.chrome.browser.tab_ui.TabContentManager;
 +import org.chromium.chrome.browser.tabbed_mode.TabbedAppMenuPropertiesDelegate;
- import org.chromium.chrome.browser.tabmodel.IncognitoTabModelObserver;
+ import org.chromium.chrome.browser.tabmodel.PinnedTabClosureManagerFactory;
  import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
- import org.chromium.chrome.browser.tabmodel.TabCreator;
-@@ -3300,6 +3301,15 @@
-             return AppInstallMenuHandler.doOpenWebApp(this, currentTab);
+ import org.chromium.chrome.browser.tabmodel.TabClosingSource;
+@@ -3504,6 +3505,15 @@
+             return false;
          }
  
 +        if (id == R.id.dev_tools_new_tab_id || id == R.id.dev_tools_new_tab_check_id) {
@@ -42,11 +42,11 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActiv
 +
          if (id == R.id.request_desktop_site_id || id == R.id.request_desktop_site_check_id) {
              boolean usingDesktopUserAgent =
-                     currentTab.getWebContents().getNavigationController().getUseDesktopUserAgent();
+                     webContents.getNavigationController().getUseDesktopUserAgent();
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
-@@ -128,6 +128,8 @@
+@@ -131,6 +131,8 @@
      private final TabGroupItemBuilder mTabGroupItemBuilder;
      private final HistoryItemBuilder mHistoryItemBuilder;
      private SaveAndShareItemBuilder mSaveAndShareItemBuilder;
@@ -55,7 +55,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/Tab
      private final MoreToolsItemBuilder mMoreToolsItemBuilder;
  
      private boolean mUpdateMenuItemVisible;
-@@ -1264,6 +1266,7 @@
+@@ -1281,6 +1283,7 @@
  
                      if (mMoreToolsItemBuilder.shouldShowDevToolsItem(currentTab)) {
                          submenuItems.add(mMoreToolsItemBuilder.buildDevToolsItem());
@@ -63,7 +63,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/Tab
                      }
  
                      if (!submenuItems.isEmpty()
-@@ -1299,6 +1302,9 @@
+@@ -1316,6 +1319,9 @@
                      if (TaskManager.isEnabled()) {
                          submenuItems.add(mMoreToolsItemBuilder.buildTaskManagerItem());
                      }
@@ -73,10 +73,12 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/Tab
                      return submenuItems;
                  };
  
-@@ -1316,6 +1322,28 @@
+@@ -1331,6 +1337,28 @@
+                                 : Resources.ID_NULL,
+                         submenuItemsSupplier,
                          isMenuIconAtStart()));
-     }
- 
++    }
++
 +    private ListItem buildDevToolsNewTabItem() {
 +        boolean isChecked =
 +                UserPrefs.get(getProfileFromTabModel().getOriginalProfile())
@@ -97,15 +99,13 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/Tab
 +                .model
 +                .set(AppMenuItemProperties.KEEP_MENU_OPEN, true);
 +        return new ListItem(AppMenuHandler.AppMenuItemType.TITLE_BUTTON, model);
-+    }
-+
+     }
+ 
      @Contract("null -> false")
-     private boolean shouldShowGetImageDescriptionsItem(@Nullable Tab currentTab) {
-         return currentTab != null
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
-@@ -69,6 +69,7 @@
+@@ -75,6 +75,7 @@
  #include "components/javascript_dialogs/app_modal_dialog_manager.h"
  #include "components/language/core/browser/pref_names.h"
  #include "components/pref_registry/pref_registry_syncable.h"
@@ -113,7 +113,7 @@ diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtool
  #include "components/prefs/scoped_user_pref_update.h"
  #include "components/search_engines/util.h"
  #include "components/sessions/content/session_tab_helper.h"
-@@ -567,6 +568,12 @@
+@@ -617,6 +618,12 @@
    }
  }
  
@@ -126,7 +126,7 @@ diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtool
  // static
  void DevToolsWindow::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
-@@ -574,6 +581,9 @@
+@@ -624,6 +631,9 @@
    registry->RegisterDictionaryPref(prefs::kDevToolsFileSystemPaths);
    registry->RegisterStringPref(prefs::kDevToolsAdbKey, std::string());
    registry->RegisterInt64Pref(prefs::kDevToolsLastOpenTimestamp, 0L);
@@ -136,7 +136,7 @@ diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtool
  
    registry->RegisterBooleanPref(prefs::kDevToolsDiscoverUsbDevicesEnabled,
                                  true);
-@@ -1042,6 +1052,44 @@
+@@ -1119,6 +1129,44 @@
    }
  
  #if BUILDFLAG(IS_ANDROID)
@@ -184,7 +184,7 @@ diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtool
 diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuHandlerImpl.java b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuHandlerImpl.java
 --- a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuHandlerImpl.java
 +++ b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuHandlerImpl.java
-@@ -514,8 +514,11 @@
+@@ -516,8 +516,11 @@
  
          int itemId = model.get(AppMenuItemProperties.MENU_ITEM_ID);
  
@@ -201,7 +201,7 @@ diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/ch
 diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemViewBinder.java b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemViewBinder.java
 --- a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemViewBinder.java
 +++ b/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemViewBinder.java
-@@ -170,6 +170,7 @@
+@@ -178,6 +178,7 @@
                  // primary text container and secondary action buttons act as independent focus and
                  // click targets for keyboard, D-pad, and touch navigation.
                  setupClickHandler(titleContainer, model);
@@ -209,10 +209,11 @@ diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/ch
                  return;
              }
          } else if (key == AppMenuItemProperties.ENABLED) {
-@@ -185,6 +186,23 @@
+@@ -192,6 +193,23 @@
+         }
          // All other properties are handled by the standard binder.
          bindStandardItem(model, view, key);
- 
++
 +        if (key == AppMenuItemProperties.TITLE) {
 +            View icon = view.findViewById(R.id.menu_item_icon);
 +            TextView text = view.findViewById(R.id.menu_item_text);
@@ -229,14 +230,14 @@ diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/ch
 +                        text.getPaddingBottom());
 +            }
 +        }
-+
+ 
          if (key == AppMenuItemProperties.ADDITIONAL_ICONS) {
              ModelList subList = model.get(AppMenuItemProperties.ADDITIONAL_ICONS);
-             assert subList.size() == 1;
-@@ -252,7 +270,37 @@
+@@ -260,7 +278,37 @@
                          titleContainer.getPaddingBottom());
                  ta.recycle();
              }
+-        }
 +            setupKeepOpenCheckbox(model, view);
 +        }
 +    }
@@ -256,7 +257,7 @@ diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/ch
 +                || titleContainer == null
 +                || checkbox == null) {
 +            return;
-         }
++        }
 +        PropertyModel checkboxModel = subList.get(0).model;
 +        View.OnClickListener toggle =
 +                v -> {
@@ -274,17 +275,17 @@ diff --git a/chrome/browser/ui/android/appmenu/internal/java/src/org/chromium/ch
 diff --git a/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemProperties.java b/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemProperties.java
 --- a/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemProperties.java
 +++ b/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemProperties.java
-@@ -67,6 +67,9 @@
+@@ -70,6 +70,9 @@
+     /** Whether the menu item is managed by policy. */
      public static final WritableBooleanPropertyKey MANAGED =
              new WritableBooleanPropertyKey("MANAGED");
- 
++
 +    public static final WritableBooleanPropertyKey KEEP_MENU_OPEN =
 +            new WritableBooleanPropertyKey("KEEP_MENU_OPEN");
-+
+ 
      /** The icon for the menu item. */
      public static final WritableObjectPropertyKey<Drawable> ICON =
-             new WritableObjectPropertyKey<>("ICON");
-@@ -142,7 +145,8 @@
+@@ -146,7 +149,8 @@
                  ICON,
                  ENABLED,
                  HIGHLIGHTED,
@@ -294,7 +295,7 @@ diff --git a/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/brow
              };
  
      public static final PropertyKey[] ALL_KEYS =
-@@ -167,6 +171,7 @@
+@@ -172,6 +176,7 @@
                  KEY_LISTENER,
                  MENU_ICON_AT_START,
                  ADDITIONAL_ICONS,
@@ -305,7 +306,7 @@ diff --git a/chrome/browser/ui/android/appmenu/java/src/org/chromium/chrome/brow
 diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
-@@ -4528,6 +4528,9 @@
+@@ -4686,6 +4686,9 @@
        <message name="IDS_MENU_DEV_TOOLS" desc="Menu item to show developer tools. [CHAR_LIMIT=27]">
          Developer tools
        </message>

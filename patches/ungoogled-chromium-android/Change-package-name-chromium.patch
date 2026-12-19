@@ -8,24 +8,24 @@ author: Wengling Chen <feiyu2817@gmail.com>
 
 --- a/chrome/android/chrome_public_apk_tmpl.gni
 +++ b/chrome/android/chrome_public_apk_tmpl.gni
-@@ -26,7 +26,7 @@ declare_args() {
+@@ -24,7 +24,7 @@ declare_args() {
    # Android package name to use when compiling the public chrome targets
-   # (chrome_public_apk, trichrome_chrome_bundle, etc. as well as the
-   # *_bundle variants). This defaults to the Chromium browser package name.
+   # (chrome_public_apk, chrome_public_bundle, etc.). This defaults to the
+   # Chromium browser package name.
 -  chrome_public_manifest_package = "org.chromium.chrome"
 +  chrome_public_manifest_package = "com.seasea1019.lumo"
-   if (use_stable_package_name_for_trichrome) {
+   if (use_stable_package_name) {
      chrome_public_manifest_package += ".stable"
    } else if (android_channel != "default") {
-@@ -34,7 +34,7 @@ declare_args() {
+@@ -32,7 +32,7 @@ declare_args() {
    }
  }
  
 -chrome_public_test_manifest_package = "org.chromium.chrome.tests"
 +chrome_public_test_manifest_package = "com.seasea1019.lumo.tests"
  
- default_chrome_public_jinja_variables = [
-   "channel=$android_channel",
+ # Representative locales packaged in test APKs (covering RTL, CJK, Indic,
+ # Cyrillic/@TestLocale("ru-RU"), Swahili, European, and pseudolocales) rather
 --- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
 +++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
 @@ -7,7 +7,7 @@ found in the LICENSE file.

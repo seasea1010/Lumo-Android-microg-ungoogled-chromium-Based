@@ -3,10 +3,11 @@ author: bearinmindcat <bearincrypto@gmail.com>
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
-@@ -4657,7 +4657,17 @@
+@@ -4835,8 +4835,17 @@
          } else if (id == R.id.extensions_menu_menu_id) {
              ExtensionsToolbarCoordinator coordinator =
-                     getToolbarManager().getExtensionsToolbarCoordinator();
+                     assumeNonNull(getToolbarManager()).getExtensionsToolbarCoordinator();
+-            assumeNonNull(coordinator);
 -            coordinator.showExtensionsMenu();
 +            if (coordinator != null) {
 +                coordinator.showExtensionsMenu();

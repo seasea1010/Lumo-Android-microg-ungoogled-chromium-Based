@@ -1,0 +1,289 @@
+subject: Fix NullAway errors in extensions bridges (Chromium 159)
+
+enable-extension-in-incognito makes the three bridges' mNative
+@Nullable JniUniquePtr (deferred init in onAddedToTask), but the JNI
+call sites still pass it directly to non-null JniPtr parameters in
+@NullMarked files, which NullAway rejects (upstream code with the
+same shape, e.g. TabModelJniBridge, wraps every use in
+assertNonNull). Wrap the JNI self arguments and
+ExtensionsToolbarBridge.getNativePtr()'s return the same way.
+
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionsBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionsBridge.java
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionsBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionActionsBridge.java
+@@ -4,6 +4,8 @@
+ 
+ package org.chromium.chrome.browser.ui.extensions;
+ 
++import static org.chromium.build.NullUtil.assertNonNull;
++
+ import org.jni_zero.JNINamespace;
+ import org.jni_zero.JniPtr;
+ import org.jni_zero.JniType;
+@@ -81,13 +83,13 @@
+ 
+     public void clearExtensionData() {
+         if (Instance().mNative != null) {
+-            ExtensionActionsBridgeJni.get().clearExtensionData(Instance().mNative);
++            ExtensionActionsBridgeJni.get().clearExtensionData(assertNonNull(Instance().mNative));
+         }
+     }
+ 
+     private void closeBackgroundHosts() {
+         if (mNative != null && mProfile != null && mProfile.isIncognitoBranded()) {
+-            ExtensionActionsBridgeJni.get().closeBackgroundHosts(mNative);
++            ExtensionActionsBridgeJni.get().closeBackgroundHosts(assertNonNull(mNative));
+         }
+     }
+ 
+
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsMenuBridge.java
+@@ -4,6 +4,8 @@
+ 
+ package org.chromium.chrome.browser.ui.extensions;
+ 
++import static org.chromium.build.NullUtil.assertNonNull;
++
+ import android.graphics.Bitmap;
+ import android.util.ArrayMap;
+ 
+@@ -148,23 +150,23 @@
+      * @param extensionId The ID of the extension to execute.
+      */
+     public void executeAction(String extensionId) {
+-        ExtensionsMenuBridgeJni.get().executeAction(mNative, extensionId);
++        ExtensionsMenuBridgeJni.get().executeAction(assertNonNull(mNative), extensionId);
+     }
+ 
+     /** Returns the icon for the given extension index from native. */
+     public @Nullable Bitmap getActionIcon(int actionIndex) {
+-        return ExtensionsMenuBridgeJni.get().getActionIcon(Instance().mNative, actionIndex);
++        return ExtensionsMenuBridgeJni.get().getActionIcon(assertNonNull(Instance().mNative), actionIndex);
+     }
+ 
+     /** Returns the extension site permissions state from native. */
+     public ExtensionsMenuTypes.ExtensionSitePermissionsState getExtensionSitePermissionsState(
+             String extensionId) {
+-        return ExtensionsMenuBridgeJni.get().getExtensionSitePermissionsState(mNative, extensionId);
++        return ExtensionsMenuBridgeJni.get().getExtensionSitePermissionsState(assertNonNull(mNative), extensionId);
+     }
+ 
+     /** Returns the list of menu entries with their states from native. */
+     public List<ExtensionsMenuTypes.MenuEntryState> getMenuEntries() {
+-        return ExtensionsMenuBridgeJni.get().getMenuEntries(Instance().mNative);
++        return ExtensionsMenuBridgeJni.get().getMenuEntries(assertNonNull(Instance().mNative));
+     }
+ 
+     /**
+@@ -173,12 +175,12 @@
+      * @param actionIndex The index of the extension in the menu.
+      */
+     public ExtensionsMenuTypes.MenuEntryState getMenuEntry(int actionIndex) {
+-        return ExtensionsMenuBridgeJni.get().getMenuEntry(Instance().mNative, actionIndex);
++        return ExtensionsMenuBridgeJni.get().getMenuEntry(assertNonNull(Instance().mNative), actionIndex);
+     }
+ 
+     /** Returns the site settings state from native. */
+     public ExtensionsMenuTypes.SiteSettingsState getSiteSettingsState() {
+-        return ExtensionsMenuBridgeJni.get().getSiteSettings(Instance().mNative);
++        return ExtensionsMenuBridgeJni.get().getSiteSettings(assertNonNull(Instance().mNative));
+     }
+ 
+     /**
+@@ -190,7 +192,7 @@
+     public void onExtensionSiteAccessSelected(
+             String extensionId, String origin, @ExtensionsMenuTypes.UserSiteAccess int siteAccess) {
+         ExtensionsMenuBridgeJni.get()
+-                .onSiteAccessSelected(mNative, extensionId, origin, siteAccess);
++                .onSiteAccessSelected(assertNonNull(mNative), extensionId, origin, siteAccess);
+     }
+ 
+     /**
+@@ -200,7 +202,7 @@
+      * @param isOn Whether the toggle is on.
+      */
+     public void onExtensionToggleSelected(String extensionId, String origin, boolean isOn) {
+-        ExtensionsMenuBridgeJni.get().onExtensionToggleSelected(mNative, extensionId, origin, isOn);
++        ExtensionsMenuBridgeJni.get().onExtensionToggleSelected(assertNonNull(mNative), extensionId, origin, isOn);
+     }
+ 
+     /**
+@@ -210,7 +212,7 @@
+      * @param isOn Whether the toggle is on.
+      */
+     public void onShowRequestsTogglePressed(String extensionId, boolean isOn) {
+-        ExtensionsMenuBridgeJni.get().onShowRequestsTogglePressed(mNative, extensionId, isOn);
++        ExtensionsMenuBridgeJni.get().onShowRequestsTogglePressed(assertNonNull(mNative), extensionId, isOn);
+     }
+ 
+     /**
+@@ -219,37 +221,37 @@
+      * @param isChecked Whether the toggle is checked.
+      */
+     public void onSiteSettingsToggleChanged(boolean isChecked) {
+-        ExtensionsMenuBridgeJni.get().onSiteSettingsToggleChanged(mNative, isChecked);
++        ExtensionsMenuBridgeJni.get().onSiteSettingsToggleChanged(assertNonNull(mNative), isChecked);
+     }
+ 
+     /** Returns the optional section to display in the menu. */
+     public int getOptionalSection() {
+-        return ExtensionsMenuBridgeJni.get().getOptionalSection(mNative);
++        return ExtensionsMenuBridgeJni.get().getOptionalSection(assertNonNull(mNative));
+     }
+ 
+     /** Returns the list of host access requests. */
+     public List<ExtensionsMenuTypes.HostAccessRequest> getHostAccessRequests() {
+-        return ExtensionsMenuBridgeJni.get().getHostAccessRequests(mNative);
++        return ExtensionsMenuBridgeJni.get().getHostAccessRequests(assertNonNull(mNative));
+     }
+ 
+     /** Called when a host access request for `extension_id` is allowed. */
+     public void onAllowExtensionClicked(String extensionId) {
+-        ExtensionsMenuBridgeJni.get().onAllowExtensionClicked(mNative, extensionId);
++        ExtensionsMenuBridgeJni.get().onAllowExtensionClicked(assertNonNull(mNative), extensionId);
+     }
+ 
+     /** Called when a host access request for `extension_id` is dismissed. */
+     public void onDismissExtensionClicked(String extensionId) {
+-        ExtensionsMenuBridgeJni.get().onDismissExtensionClicked(mNative, extensionId);
++        ExtensionsMenuBridgeJni.get().onDismissExtensionClicked(assertNonNull(mNative), extensionId);
+     }
+ 
+     /** Called when the reload page button is clicked. */
+     public void onReloadPageButtonClicked() {
+-        ExtensionsMenuBridgeJni.get().onReloadPageButtonClicked(Instance().mNative);
++        ExtensionsMenuBridgeJni.get().onReloadPageButtonClicked(assertNonNull(Instance().mNative));
+     }
+ 
+     /** Returns whether the native menu model is ready. */
+     public boolean isReady() {
+-        return ExtensionsMenuBridgeJni.get().isReady(Instance().mNative);
++        return ExtensionsMenuBridgeJni.get().isReady(assertNonNull(Instance().mNative));
+     }
+ 
+     /**
+
+diff --git a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
+--- a/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
++++ b/chrome/browser/ui/android/extensions/java/src/org/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge.java
+@@ -16,6 +16,7 @@
+ import org.jni_zero.JniUniquePtr;
+ import org.jni_zero.NativeMethods;
+ 
++import static org.chromium.build.NullUtil.assertNonNull;
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import org.chromium.base.ObserverList;
+@@ -155,7 +156,7 @@
+ 
+     JniPtr<NativeExtensionsToolbarAndroid> getNativePtr() {
+         assert Instance().mNative != null;
+-        return Instance().mNative;
++        return assertNonNull(Instance().mNative);
+     }
+ 
+     @Nullable
+@@ -168,7 +169,7 @@
+             return null;
+         }
+         return ExtensionsToolbarBridgeJni.get()
+-                .getAction(Instance().mNative, actionId, webContents);
++                .getAction(assertNonNull(Instance().mNative), actionId, webContents);
+     }
+ 
+     @Nullable
+@@ -187,7 +188,7 @@
+         }
+         return ExtensionsToolbarBridgeJni.get()
+                 .getIcon(
+-                        Instance().mNative,
++                        assertNonNull(Instance().mNative),
+                         actionId,
+                         webContents,
+                         canvasWidthDp,
+@@ -203,7 +204,7 @@
+             // ChromeAndroidTask}'s destruction, and it is currently being worked on.
+             return new String[0];
+         }
+-        return ExtensionsToolbarBridgeJni.get().getAllActionIds(Instance().mNative);
++        return ExtensionsToolbarBridgeJni.get().getAllActionIds(assertNonNull(Instance().mNative));
+     }
+ 
+     public String[] getPinnedActionIds() {
+@@ -214,7 +215,7 @@
+             // ChromeAndroidTask}'s destruction, and it is currently being worked on.
+             return new String[0];
+         }
+-        return ExtensionsToolbarBridgeJni.get().getPinnedActionIds(Instance().mNative);
++        return ExtensionsToolbarBridgeJni.get().getPinnedActionIds(assertNonNull(Instance().mNative));
+     }
+ 
+     public boolean isActionDraggable(String actionId) {
+@@ -225,7 +226,7 @@
+             // ChromeAndroidTask}'s destruction, and it is currently being worked on.
+             return false;
+         }
+-        return ExtensionsToolbarBridgeJni.get().isActionDraggable(Instance().mNative, actionId);
++        return ExtensionsToolbarBridgeJni.get().isActionDraggable(assertNonNull(Instance().mNative), actionId);
+     }
+ 
+     public void executeUserAction(String actionId, @InvocationSource int source) {
+@@ -236,7 +237,7 @@
+             // ChromeAndroidTask}'s destruction, and it is currently being worked on.
+             return;
+         }
+-        ExtensionsToolbarBridgeJni.get().executeUserAction(Instance().mNative, actionId, source);
++        ExtensionsToolbarBridgeJni.get().executeUserAction(assertNonNull(Instance().mNative), actionId, source);
+     }
+ 
+     public void movePinnedAction(String actionId, int targetIndex) {
+@@ -247,11 +248,11 @@
+             // ChromeAndroidTask}'s destruction, and it is currently being worked on.
+             return;
+         }
+-        ExtensionsToolbarBridgeJni.get().movePinnedAction(Instance().mNative, actionId, targetIndex);
++        ExtensionsToolbarBridgeJni.get().movePinnedAction(assertNonNull(Instance().mNative), actionId, targetIndex);
+     }
+ 
+     public void toggleActionPinned(String actionId) {
+-        ExtensionsToolbarBridgeJni.get().toggleActionPinned(mNative, actionId);
++        ExtensionsToolbarBridgeJni.get().toggleActionPinned(assertNonNull(mNative), actionId);
+     }
+ 
+     public boolean onRequestAccessButtonClicked(WebContents webContents) {
+@@ -260,13 +261,13 @@
+             return false;
+         }
+         return ExtensionsToolbarBridgeJni.get()
+-                .onRequestAccessButtonClicked(Instance().mNative, webContents);
++                .onRequestAccessButtonClicked(assertNonNull(Instance().mNative), webContents);
+     }
+ 
+     public RequestAccessButtonParams getRequestAccessButtonParams(WebContents webContents) {
+         RequestAccessButtonParams params =
+                 ExtensionsToolbarBridgeJni.get()
+-                        .getRequestAccessButtonParams(Instance().mNative, webContents);
++                        .getRequestAccessButtonParams(assertNonNull(Instance().mNative), webContents);
+         assert params != null;
+         return params;
+     }
+@@ -280,7 +281,7 @@
+         assert Instance().mNative != null;
+         return ExtensionsToolbarBridgeJni.get()
+                 .getMenuButtonState(
+-                        Instance().mNative,
++                        assertNonNull(Instance().mNative),
+                         webContents,
+                         canvasWidthDp,
+                         canvasHeightDp,
+@@ -291,7 +292,7 @@
+     /** Handles the key down event and returns the result. */
+     public boolean handleKeyDownEvent(KeyEvent event) {
+         assert Instance().mNative != null;
+-        return ExtensionsToolbarBridgeJni.get().handleKeyDownEvent(Instance().mNative, event);
++        return ExtensionsToolbarBridgeJni.get().handleKeyDownEvent(assertNonNull(Instance().mNative), event);
+     }
+ 
+     @CalledByNative
