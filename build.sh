@@ -94,18 +94,35 @@ fi
 echo "arch: $ARCH, target: $TARGET, target expanded: ${TARGET_EXPANDED}, debug: $DEBUG, local sdk: $LOCAL_SDK"
 
 path_modified=false
+# Absolute repo root. prepare_repos is retried up to 10 times and every
+# path in it is relative, so each attempt must start here no matter
+# where a failed attempt left the shell (a return from inside a pushd
+# used to leak the directory, and the next attempt then cloned into
+# src/third_party/src/... and died on the depot_tools symlink).
+BUILD_ROOT="$(pwd -P)"
+OLD_PATH="$PATH"
+OLD_PYTHONPATH="${PYTHONPATH-}"
+OLD_PYTHONPATH_SET="${PYTHONPATH+set}"
 
 function prepare_repos {
+  # Retry safety: drop any directory stack a failed attempt leaked,
+  # go back to the repo root, and undo its PATH/PYTHONPATH changes.
+  # Only called from the top-level retry loop, never inside a pushd.
+  while popd >/dev/null 2>&1; do :; done
+  cd "$BUILD_ROOT" || return $?
+  reverse_change
+  echo "prepare_repos: attempt starting in $PWD"
+
   git config --global http.lowSpeedLimit 1000
   git config --global http.lowSpeedTime 900
 
-  declare -a arr=("depot_tools" "src" "ungoogled-chromium" ".cipd")
+  declare -a arr=("depot_tools" "src" "ungoogled-chromium" ".cipd" ".gclient_entries")
   for dname in "${arr[@]}"
   do
-    if [[ -d "$dname" ]]
+    if [[ -e "$dname" || -L "$dname" ]]
     then
       echo "Removing $dname"
-      rm -rf "$dname"
+      rm -rf "$dname" || return $?
     fi
   done
 
@@ -116,10 +133,12 @@ function prepare_repos {
    || return $?
 
   CHROMIUM_SOURCE="${CHROMIUM_SOURCE:-https://chromium.googlesource.com/chromium/src.git}"
-  mkdir -p src
-  pushd src
-  git init -q
-  git remote add origin "${CHROMIUM_SOURCE}" 2>/dev/null || git remote set-url origin "${CHROMIUM_SOURCE}"
+  mkdir -p src || return $?
+  pushd src || return $?
+  git init -q || { popd; return 1; }
+  git remote add origin "${CHROMIUM_SOURCE}" 2>/dev/null \
+    || git remote set-url origin "${CHROMIUM_SOURCE}" \
+    || { popd; return 1; }
   case "${CHROMIUM_SOURCE}" in
     *github.com*) _alt="https://chromium.googlesource.com/chromium/src.git" ;;
     *)            _alt="https://github.com/chromium/chromium.git" ;;
@@ -132,24 +151,48 @@ function prepare_repos {
              "+refs/tags/${chromium_version}:refs/tags/${chromium_version}"; } \
     || { popd; return 1; }
   git checkout -q "${chromium_version}" || { popd; return 1; }
-  popd
+  popd || return $?
 
   ## Fetch depot-tools
   depot_tools_commit=$(grep 'depot_tools.git' src/DEPS | cut -d\' -f8)
-  mkdir -p depot_tools
-  pushd depot_tools
-  git init
-  git remote add origin https://chromium.googlesource.com/chromium/tools/depot_tools.git
-  git fetch --depth 1 --no-tags origin "${depot_tools_commit}" || return $?
-  git reset --hard FETCH_HEAD
-  popd
-  OLD_PATH=$PATH
-  export PATH="$(pwd -P)/depot_tools:$PATH"
-  export PYTHONPATH="$(pwd -P)/depot_tools${PYTHONPATH:+:$PYTHONPATH}"
+  [ -n "${depot_tools_commit}" ] || { echo "FATAL: depot_tools commit not found in src/DEPS"; return 1; }
+  mkdir -p depot_tools || return $?
+  pushd depot_tools || return $?
+  git init || { popd; return 1; }
+  git remote add origin https://chromium.googlesource.com/chromium/tools/depot_tools.git 2>/dev/null \
+    || git remote set-url origin https://chromium.googlesource.com/chromium/tools/depot_tools.git \
+    || { popd; return 1; }
+  git fetch --depth 1 --no-tags origin "${depot_tools_commit}" || { popd; return 1; }
+  git reset --hard FETCH_HEAD || { popd; return 1; }
+  popd || return $?
+  # Save the pre-prepare environment once; a retry must not stack
+  # depot_tools onto PATH/PYTHONPATH again or save the modified
+  # PATH as the one reverse_change restores to.
+  if [ "$path_modified" != true ]; then
+    OLD_PATH="$PATH"
+    OLD_PYTHONPATH="${PYTHONPATH-}"
+    OLD_PYTHONPATH_SET="${PYTHONPATH+set}"
+  fi
+  case ":$PATH:" in
+    *":$BUILD_ROOT/depot_tools:"*) ;;
+    *) export PATH="$BUILD_ROOT/depot_tools:$PATH" ;;
+  esac
+  case ":${PYTHONPATH-}:" in
+    *":$BUILD_ROOT/depot_tools:"*) ;;
+    *) export PYTHONPATH="$BUILD_ROOT/depot_tools${PYTHONPATH:+:$PYTHONPATH}" ;;
+  esac
   path_modified=true
-  pushd src/third_party
-  ln -s ../../depot_tools || return $?
-  popd
+  pushd src/third_party || return $?
+  # Idempotent: replace a stale symlink from an earlier attempt.
+  # A real file/dir here is unexpected (custom_deps disables the
+  # gclient checkout), so let ln fail loudly on it -- but balance
+  # the pushd either way so the retry starts from the repo root.
+  if [ -L depot_tools ]; then
+    rm -f depot_tools || { popd; return 1; }
+  fi
+  ln -s ../../depot_tools depot_tools || { popd; return 1; }
+  popd || return $?
+  cd "$BUILD_ROOT" || return $?
 
   git config --global http.lowSpeedTime 120
   DEPOT_TOOLS_UPDATE=0 gclient sync -D --no-history --nohooks --shallow
@@ -187,8 +230,17 @@ function prepare_repos {
 }
 
 function reverse_change {
+  # Undo everything a prepare_repos attempt may have leaked: the
+  # directory stack, the working directory, and PATH/PYTHONPATH.
+  while popd >/dev/null 2>&1; do :; done
+  cd "$BUILD_ROOT" 2>/dev/null || true
   if [ "$path_modified" = true ] ; then
-    export PATH=$OLD_PATH
+    export PATH="$OLD_PATH"
+    if [ -n "${OLD_PYTHONPATH_SET:-}" ]; then
+      export PYTHONPATH="$OLD_PYTHONPATH"
+    else
+      unset PYTHONPATH
+    fi
     path_modified=false
   fi
 }
