@@ -6146,15 +6146,6 @@ diff --git a/ui/webui/resources/cr_elements/BUILD.gn b/ui/webui/resources/cr_ele
      ts_files += [
        "cr_radio_button/cr_radio_button_mixin.ts",
        "cr_ripple/cr_ripple_mixin_polymer.ts",
-@@ -230,7 +230,7 @@
-     "../js:build_ts",
-     "//third_party/lit/v3_0:build_ts",
-   ]
--  if (!is_android && !is_ios) {
-+  if ((!is_ios) || is_desktop_android_thorium) {
-     ts_deps += [ "//third_party/polymer/v3_0:library" ]
-   }
- 
 diff --git a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.css b/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.css
 --- a/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.css
 +++ b/ui/webui/resources/cr_elements/cr_toolbar/cr_toolbar.css
