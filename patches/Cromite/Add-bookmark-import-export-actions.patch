@@ -573,16 +573,15 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
  
 --- a/chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkManagerCoordinator.java
 +++ b/chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkManagerCoordinator.java
-@@ -70,6 +70,8 @@ import org.chromium.ui.base.Clipboard;
+@@ -70,6 +70,7 @@ import org.chromium.ui.base.Clipboard;
  import org.chromium.ui.base.ViewUtils;
  import org.chromium.ui.base.WindowAndroid;
  import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 +import org.chromium.ui.base.ActivityWindowAndroid;
-+import org.chromium.ui.modaldialog.ModalDialogManager;
  import org.chromium.ui.modaldialog.ModalDialogManager;
  import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
  import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
-@@ -447,6 +449,13 @@ public class BookmarkManagerCoordinator
+@@ -447,6 +448,13 @@ public class BookmarkManagerCoordinator
  
      // Public API implementation.
  
@@ -598,16 +597,15 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
          if (mSearchBoxChangeProcessor != null) {
 --- a/chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkManagerMediator.java
 +++ b/chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkManagerMediator.java
-@@ -73,6 +73,8 @@ import org.chromium.components.commerce.
+@@ -73,6 +73,7 @@ import org.chromium.components.commerce.
  import org.chromium.components.commerce.core.SubscriptionsObserver;
  import org.chromium.components.power_bookmarks.PowerBookmarkMeta;
  import org.chromium.components.power_bookmarks.PowerBookmarkType;
 +import org.chromium.ui.base.ActivityWindowAndroid;
-+import org.chromium.ui.modaldialog.ModalDialogManager;
  import org.chromium.ui.accessibility.AccessibilityState;
  import org.chromium.ui.base.Clipboard;
  import org.chromium.ui.base.DeviceFormFactor;
-@@ -96,6 +98,46 @@ import java.util.function.BooleanSupplie
+@@ -96,6 +97,40 @@ import java.util.function.BooleanSupplie
  import java.util.function.Consumer;
  import java.util.function.Predicate;
  
@@ -616,11 +614,9 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 +import android.content.DialogInterface;
 +import android.content.res.Resources;
 +import android.content.ContentResolver;
-+import android.net.Uri;
 +import android.provider.Browser;
 +import android.provider.DocumentsContract;
 +import android.Manifest.permission;
-+import android.view.View;
 +import android.view.LayoutInflater;
 +
 +import androidx.appcompat.app.AlertDialog;
@@ -633,7 +629,6 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 +import org.chromium.base.IntentUtils;
 +import org.chromium.base.shared_preferences.SharedPreferencesManager;
 +import org.chromium.base.task.AsyncTask;
-+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 +import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 +import org.chromium.chrome.browser.download.DownloadLocationDialogType;
 +import org.chromium.chrome.browser.download.settings.DownloadLocationHelperImpl;
@@ -641,20 +636,17 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 +import org.chromium.chrome.browser.download.dialogs.DownloadLocationDialogCoordinator;
 +import org.chromium.chrome.browser.download.dialogs.DownloadLocationCustomView;
 +import org.chromium.chrome.browser.download.DirectoryOption;
-+import org.chromium.chrome.browser.profiles.ProfileManager;
 +import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 +import org.chromium.chrome.browser.flags.ChromeFeatureList;
 +import org.chromium.ui.base.PageTransition;
 +import org.chromium.ui.base.WindowAndroid;
-+import org.chromium.ui.modelutil.PropertyModel;
-+import org.chromium.ui.modaldialog.ModalDialogManager;
 +import org.chromium.ui.modaldialog.ModalDialogProperties;
 +import org.chromium.ui.modaldialog.DialogDismissalCause;
 +
  /** Responsible for BookmarkManager business logic. */
  // TODO(crbug.com/40256938): Remove BookmarkDelegate if possible.
  @NullMarked
-@@ -106,6 +148,9 @@ class BookmarkManagerMediator
+@@ -106,6 +141,9 @@ class BookmarkManagerMediator
  
      private static boolean sPreventLoadingForTesting;
  
@@ -664,7 +656,7 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
      /** Keeps track of whether drag is enabled / active for bookmark lists. */
      private class BookmarkDragStateDelegate implements DragStateDelegate {
          private BookmarkDelegate mBookmarkDelegate;
-@@ -653,6 +698,14 @@ class BookmarkManagerMediator
+@@ -653,6 +691,14 @@ class BookmarkManagerMediator
          mNativePage = nativePage;
      }
  
@@ -679,7 +671,7 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
      /** See BookmarkManager(Coordinator)#updateForUrl */
      void updateForUrl(String url) {
          // Bookmark model is null if the manager has been destroyed.
-@@ -831,6 +884,233 @@ class BookmarkManagerMediator
+@@ -831,6 +877,233 @@ class BookmarkManagerMediator
      }
  
      @Override

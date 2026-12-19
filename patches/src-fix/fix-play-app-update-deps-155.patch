@@ -2,10 +2,11 @@ author: bearinmindcat <bearincrypto@gmail.com>
 
 --- a/third_party/android_deps/overrides.gni
 +++ b/third_party/android_deps/overrides.gni
-@@ -125,11 +125,6 @@
+@@ -125,11 +125,7 @@
        preferred_dep = true
        if (defined(playcore_app_update_target)) {
          deps = [ playcore_app_update_target ]
++      }
 -      } else {
 -        deps = [
 -          "//third_party/android_deps:com_google_android_play_app_update_java",

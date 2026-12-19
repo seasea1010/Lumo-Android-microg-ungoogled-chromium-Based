@@ -102,27 +102,24 @@ index 6142aa9234cb6..32b7574bcc285 100644
      private List<CustomButtonParams> mCustomButtonParams;
      private @Nullable Drawable mCloseButtonIcon;
      private final List<Pair<String, PendingIntent>> mMenuEntries = new ArrayList<>();
-@@ -771,6 +772,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
-         mSideSheetRoundedCornersPosition =
-                 getActivitySideSheetRoundedCornersPositionFromIntent(intent);
+@@ -783,6 +784,8 @@
+         updateExtraMenuItems(menuItems);
+         maybeAddShareOption(intent, context);
  
-+        mIsExtension = getUrlToLoad().startsWith(UrlConstants.CHROME_EXTENSIONS_URL);
++        String url = getUrlToLoad();
++        mIsExtension = url != null && url.startsWith(UrlConstants.CHROME_EXTENSIONS_URL);
          logCustomTabFeatures(intent, colorScheme);
-         String packageName = getClientPackageNameFromSessionOrCallingActivity(mIntent, mSession);
-         RecordHistogram.recordBooleanHistogram(
-@@ -1444,6 +1446,12 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
-         return getClientPackageNameFromSessionOrCallingActivity(mIntent, mSession);
      }
  
-+    @Override
-+    public @CustomTabProfileType int getCustomTabMode() {
-+        if (mIsExtension) return CustomTabProfileType.REGULAR;
-+        return super.getCustomTabMode();
-+    }
-+
+@@ -2050,7 +2053,8 @@
      @Override
-     public @Nullable String getClientPackageNameIdentitySharing() {
-         return IntentUtils.safeGetStringExtra(mIntent, IntentHandler.EXTRA_LAUNCHED_FROM_PACKAGE);
+     public @CustomTabProfileType int getCustomTabMode() {
++        if (mIsExtension) return CustomTabProfileType.REGULAR;
+         return mDataHolder.mCustomTabMode;
+     }
+ 
+     @Override
+     public CustomTabIntentDataHolder getCustomTabIntentDataHolder() {
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
 index 1faa7332394c8..b4223a23a9815 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge.java
