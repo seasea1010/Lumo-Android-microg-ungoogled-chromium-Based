@@ -153,7 +153,7 @@ diff --git a/build/config/chrome_build.gni b/build/config/chrome_build.gni
  
    if (is_android) {
      # By default, Trichrome channels are compiled using separate package names.
-@@ -63,12 +64,12 @@
+@@ -63,12 +64,16 @@
  # Ensure !is_android implies !is_high_end_android.
  is_high_end_android = is_high_end_android && is_android
  
@@ -166,6 +166,10 @@ diff --git a/build/config/chrome_build.gni b/build/config/chrome_build.gni
 -  is_desktop_android = is_android
 +  is_desktop_android_thorium = is_android
  }
++
++# Lumo: keep the upstream name defined for references in files not yet
++# renamed to is_desktop_android_thorium/_false (e.g. new upstream files).
++is_desktop_android = is_desktop_android_thorium
  
  declare_args() {
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
@@ -1497,6 +1501,16 @@ diff --git a/chrome/browser/chrome_browser_interface_binders_webui_parts_feature
  }
  
  }  // namespace chrome::internal
+diff --git a/chrome/browser/ttc/core/buildflags.gni b/chrome/browser/ttc/core/buildflags.gni
+--- a/chrome/browser/ttc/core/buildflags.gni
++++ b/chrome/browser/ttc/core/buildflags.gni
+@@ -9,5 +9,5 @@
+   # Enables the TTC WebUI evaluation harness and automation page handler.
+   # Enabled by default on Desktop and Desktop Android; disabled by default on
+   # Android Mobile (can be overridden via args.gn).
+-  enable_ttc_webui = !is_android || is_desktop_android
++  enable_ttc_webui = !is_android || is_desktop_android_thorium
+ }
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
@@ -5438,12 +5452,13 @@ diff --git a/extensions/buildflags/buildflags.gni b/extensions/buildflags/buildf
  }
  
  # Note: GN forbids relying on args from the same declare_args() block, so we
-@@ -50,5 +50,5 @@
+@@ -50,5 +50,6 @@
    # `if (enable_extensions || enable_desktop_android_extensions)`, since the
    # core handling in each of these implementations is similar.
    enable_extensions_core =
 -      enable_extensions || enable_desktop_android_extensions
 +      enable_extensions || enable_desktop_android_extensions_thorium
++  enable_desktop_android_extensions = enable_desktop_android_extensions_thorium
  }
 diff --git a/extensions/common/api/schema.gni b/extensions/common/api/schema.gni
 --- a/extensions/common/api/schema.gni
@@ -5966,6 +5981,27 @@ diff --git a/ui/webui/resources/BUILD.gn b/ui/webui/resources/BUILD.gn
      public_deps += [
        "cr_components/app_management:build_grdp",
        "cr_components/color_change_listener:build_grdp",
+diff --git a/ui/webui/resources/mojo/BUILD.gn b/ui/webui/resources/mojo/BUILD.gn
+--- a/ui/webui/resources/mojo/BUILD.gn
++++ b/ui/webui/resources/mojo/BUILD.gn
+@@ -102,7 +102,7 @@
+   ]
+ }
+ 
+-if ((!is_android && !is_ios) || is_desktop_android) {
++if ((!is_android && !is_ios) || is_desktop_android_thorium) {
+   mojo_ts_files +=
+       [ "components/user_education/webui/user_education.mojom-webui.ts" ]
+ }
+@@ -167,7 +167,7 @@
+     ]
+   }
+ 
+-  if ((!is_android && !is_ios) || is_desktop_android) {
++  if ((!is_android && !is_ios) || is_desktop_android_thorium) {
+     deps += [ "//components/user_education/webui:mojo_bindings_ts__generator" ]
+   }
+ }
 diff --git a/ui/webui/resources/cr_components/app_management/BUILD.gn b/ui/webui/resources/cr_components/app_management/BUILD.gn
 --- a/ui/webui/resources/cr_components/app_management/BUILD.gn
 +++ b/ui/webui/resources/cr_components/app_management/BUILD.gn
