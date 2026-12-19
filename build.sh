@@ -148,7 +148,7 @@ function prepare_repos {
   export PYTHONPATH="$(pwd -P)/depot_tools${PYTHONPATH:+:$PYTHONPATH}"
   path_modified=true
   pushd src/third_party
-  ln -s ../../depot_tools
+  ln -s ../../depot_tools || return $?
   popd
 
   git config --global http.lowSpeedTime 120
@@ -157,31 +157,33 @@ function prepare_repos {
   git config --global http.lowSpeedTime 900
   [ $_sync_rc -eq 0 ] || return $_sync_rc
 
-  sed -i 's#http://airlock-proxy\.uplink\.goog:999/npm/artifact-foundry-prod/ah-3p-staging-npm/#https://registry.npmjs.org/#g' src/third_party/node/package-lock.json
+  sed -i 's#http://airlock-proxy\.uplink\.goog:999/npm/artifact-foundry-prod/ah-3p-staging-npm/#https://registry.npmjs.org/#g' src/third_party/node/package-lock.json || return $?
   ( src/third_party/node/update_npm_deps ) || return $?
-  _rollup_pkg="src/third_party/devtools-frontend/src/node_modules/rollup/package.json"
-  if [ -f "${_rollup_pkg}" ]; then
-    ROLLUP_VER=$(grep '"version"' "${_rollup_pkg}" | head -1 | cut -d'"' -f4)
-    _rollup_dest="src/third_party/devtools-frontend/src/node_modules/@rollup/rollup-linux-x64-gnu"
-    if [ ! -f "${_rollup_dest}/rollup.linux-x64-gnu.node" ]; then
-      curl -sL "https://registry.npmjs.org/@rollup/rollup-linux-x64-gnu/-/rollup-linux-x64-gnu-${ROLLUP_VER}.tgz" -o /tmp/rollup-native.tgz || return $?
-      rm -rf "${_rollup_dest}"; mkdir -p "${_rollup_dest}"
-      tar xzf /tmp/rollup-native.tgz -C "${_rollup_dest}" --strip-components=1 || return $?
-    fi
-    [ -f "${_rollup_dest}/rollup.linux-x64-gnu.node" ] || { echo "FATAL: rollup native module missing"; return 1; }
-  fi
-
-  python3 src/build/util/lastchange.py -o src/build/util/LASTCHANGE
-  python3 src/tools/download_optimization_profile.py --newest_state=src/chrome/android/profiles/newest.txt --local_state=src/chrome/android/profiles/local.txt --output_name=src/chrome/android/profiles/afdo.prof --gs_url_base=chromeos-prebuilt/afdo-job/llvm || return $?
-  python3 src/tools/download_optimization_profile.py --newest_state=src/chrome/android/profiles/arm.newest.txt --local_state=src/chrome/android/profiles/arm.local.txt --output_name=src/chrome/android/profiles/arm.afdo.prof --gs_url_base=chromeos-prebuilt/afdo-job/llvm || return $?
-  python3 src/build/util/lastchange.py -m GPU_LISTS_VERSION --revision-id-only --header src/gpu/config/gpu_lists_version.h
-  python3 src/build/util/lastchange.py -m SKIA_COMMIT_HASH -s src/third_party/skia --header src/skia/ext/skia_commit_hash.h
-  python3 src/build/util/lastchange.py -m DAWN_COMMIT_HASH -s src/third_party/dawn --revision src/gpu/webgpu/DAWN_VERSION --header src/gpu/webgpu/dawn_commit_hash.h
-  python3 src/tools/clang/scripts/update.py
-  python3 src/build/linux/sysroot_scripts/install-sysroot.py --arch=amd64
-  python3 src/build/linux/sysroot_scripts/install-sysroot.py --arch=i386
+  # Chromium 159: devtools-frontend no longer uses rollup; node_modules
+  # comes from a GCS archive expanded by gclient sync (recursedeps).
+  # Assert it landed, using the same sentinel as upstream's
+  # ensure_node_modules.py hook.
+  [ -f "src/third_party/devtools-frontend/src/node_modules/typescript/package.json" ] \
+    || { echo "FATAL: devtools-frontend node_modules archive missing"; return 1; }
+  python3 src/build/util/lastchange.py -o src/build/util/LASTCHANGE || return $?
+  vpython3 src/tools/download_optimization_profile.py --newest_state=src/chrome/android/profiles/newest.txt --local_state=src/chrome/android/profiles/local.txt --output_name=src/chrome/android/profiles/afdo.prof --gs_url_base=chromeos-prebuilt/afdo-job/llvm || return $?
+  vpython3 src/tools/download_optimization_profile.py --newest_state=src/chrome/android/profiles/arm.newest.txt --local_state=src/chrome/android/profiles/arm.local.txt --output_name=src/chrome/android/profiles/arm.afdo.prof --gs_url_base=chromeos-prebuilt/afdo-job/llvm || return $?
+  python3 src/build/util/lastchange.py -m GPU_LISTS_VERSION --revision-id-only --header src/gpu/config/gpu_lists_version.h || return $?
+  python3 src/build/util/lastchange.py -m SKIA_COMMIT_HASH -s src/third_party/skia --header src/skia/ext/skia_commit_hash.h || return $?
+  python3 src/build/util/lastchange.py -m DAWN_COMMIT_HASH -s src/third_party/dawn --revision src/gpu/webgpu/DAWN_VERSION --header src/gpu/webgpu/dawn_commit_hash.h || return $?
+  python3 src/tools/clang/scripts/update.py || return $?
+  python3 src/build/linux/sysroot_scripts/install-sysroot.py --arch=amd64 || return $?
+  python3 src/build/linux/sysroot_scripts/install-sysroot.py --arch=i386 || return $?
   python3 src/v8/tools/builtins-pgo/download_profiles.py download --depot-tools "$(pwd -P)/depot_tools" --check-v8-revision --quiet || return $?
-  cp misc/UnindexedRules src/third_party/subresource-filter-ruleset/data
+  # gclient sync already expands the current UnindexedRules from GCS;
+  # only fall back to the bundled copy if it is missing (the bundled
+  # one is older and would downgrade the ruleset).
+  _unindexed="src/third_party/subresource-filter-ruleset/data/UnindexedRules"
+  if [ ! -f "${_unindexed}" ]; then
+    mkdir -p "$(dirname "${_unindexed}")" || return $?
+    cp misc/UnindexedRules "${_unindexed}" || return $?
+  fi
+  [ -f "${_unindexed}" ] || { echo "FATAL: UnindexedRules missing"; return 1; }
 }
 
 function reverse_change {
@@ -290,21 +292,31 @@ if [ "$RESUME" != y ]; then
   fi
   #python3 ungoogled-chromium/utils/domain_substitution.py apply -r ungoogled-chromium/domain_regex.list -f ${substitution_list_2} -c ${cache_file} src
 
+  # Chromium 159 removed components/privacy_sandbox entirely; only
+  # recreate the (pruned) attestations file if its directory exists.
   psa_dat="src/components/privacy_sandbox/privacy_sandbox_attestations/preload/privacy-sandbox-attestations.dat"
-  [[ -f ${psa_dat} ]] || : > ${psa_dat}
+  if [[ -d $(dirname "${psa_dat}") && ! -f ${psa_dat} ]]; then
+    : > ${psa_dat}
+  fi
 
-  ( cd src && git checkout HEAD -- \
+  # Restore signin/safe_browsing files the series may have touched, so
+  # the MicroG layer applies against pristine context. Per-file (a
+  # multi-pathspec checkout is atomic and silently restores nothing if
+  # one path moves). account_tracker_service.cc and
+  # primary_account_manager.cc are intentionally NOT restored: the
+  # series' [[maybe_unused]] src-fixes on them must survive.
+  for _rf in \
       components/signin/public/base/signin_pref_names.h \
       components/signin/public/base/signin_pref_names.cc \
       components/safe_browsing/core/common/safe_browsing_prefs.h \
-      components/safe_browsing/core/common/safe_browsing_prefs.cc 2>/dev/null ) || true
-( cd src && git checkout HEAD -- \
-    components/signin/internal/identity_manager/primary_account_manager.cc \
-    components/signin/internal/identity_manager/account_tracker_service.cc \
-    components/signin/internal/identity_manager/profile_oauth2_token_service.cc \
-    components/signin/internal/identity_manager/primary_account_mutator_impl.cc \
-    components/signin/public/base/signin_prefs.cc \
-    components/signin/public/base/BUILD.gn 2>/dev/null ) || true
+      components/safe_browsing/core/common/safe_browsing_prefs.cc \
+      components/signin/internal/identity_manager/profile_oauth2_token_service.cc \
+      components/signin/internal/identity_manager/primary_account_mutator_impl.cc \
+      components/signin/public/base/signin_prefs.cc \
+      components/signin/public/base/BUILD.gn; do
+    ( cd src && git checkout HEAD -- "$_rf" ) \
+      || { echo "FATAL: restore failed: $_rf"; exit 1; }
+  done
 
 while read -r _mp; do
   case "$_mp" in ''|'#'*) continue;; esac
@@ -376,7 +388,8 @@ for _sf in components/google/core/common/google_util.cc \
            components/search_engines/template_url_starter_pack_data.cc \
            components/contextual_tasks/public/features.cc \
            components/lens/lens_features.cc; do
-  if grep -q 'qjz9zk' "src/$_sf" 2>/dev/null; then
+  [ -f "src/$_sf" ] || { echo "FATAL: search-related source missing: $_sf"; exit 1; }
+  if grep -q 'qjz9zk' "src/$_sf"; then
     echo "FATAL: domain substitution leaked into search-related source: $_sf"; exit 1
   fi
 done
@@ -414,11 +427,12 @@ if [ -n "${GOOGLE_DEFAULT_CLIENT_ID:-}" ] && [ -n "${GOOGLE_DEFAULT_CLIENT_SECRE
   [ -n "${GOOGLE_API_KEY:-}" ] && printf 'google_api_key = "%s"\n' "$GOOGLE_API_KEY" >> "${output_folder}"/args.gn
   echo "microG: OAuth credentials injected from environment"
 else
-  echo "microG: using OAuth credentials from android_flags.release.gn"
+  echo "WARNING: no OAuth credentials in environment; google_default_client_id stays empty and microG sign-in will not work"
 fi
 printf '\ntarget_cpu="'"$ARCH"'"\n' >> "${output_folder}"/args.gn
-  # Trichrome doesn't forward version_name to base in bundle
-  printf '\nandroid_override_version_name="'"${chromium_version}"'"\n' >> "${output_folder}"/args.gn
+  # android_override_version_name was removed in Chromium 159 (gn gen
+  # --fail-on-unused-args rejects it); versionName now comes from
+  # chrome/VERSION via chrome_version_name.
 
   buildtools/linux64/gn gen "${output_folder}" --fail-on-unused-args
   popd

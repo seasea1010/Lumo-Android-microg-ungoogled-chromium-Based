@@ -17,7 +17,6 @@ optimize_webui=false
 safe_browsing_mode=2
 treat_warnings_as_errors=false
 use_official_google_api_keys=false
-use_unofficial_version_number=false
 v8_drumbrake_bounds_checks=true
 blink_symbol_level=1
 is_component_build=true

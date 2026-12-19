@@ -12,6 +12,6 @@ trichrome_webview_64_target=trichrome_webview_64_apk
 all=all
 
 chromium_version=159.0.8154.112
-ungoogled_chromium_version=159.0.8154.58
+ungoogled_chromium_version=159.0.8154.112
 ungoogled_chromium_revision=1
 ungoogled_chromium_android_revision=1
