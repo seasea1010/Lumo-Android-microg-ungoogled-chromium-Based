@@ -950,7 +950,7 @@ index fb7b8bc03963a..1449e23ac5724 100644
      @Nullable
 -    public ExtensionAction getAction(String actionId, @Nullable WebContents webContents) {
 -        return ExtensionsToolbarBridgeJni.get().getAction(mNative, actionId, webContents);
-+    public @Nullable ExtensionAction getAction(String actionId, @Nullable WebContents webContents) {
++    public ExtensionAction getAction(String actionId, @Nullable WebContents webContents) {
 +        assert Instance().mNative != null;
 +        if (getActiveProfile().shutdownStarted()) {
 +            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
