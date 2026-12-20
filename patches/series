@@ -97,7 +97,7 @@ Cromite/Add-bookmark-import-export-actions.patch
 #src-fix/fix-android-extra-locales-cy-154.patch
 #src-fix/fix-gms-dangling-deps-154.patch
 #src-fix/fix-gms-dangling-deps-155.patch
-src-fix/fix-play-app-update-deps-155.patch
+#src-fix/fix-play-app-update-deps-155.patch # Lumo: disabled for 159 (build #35): InAppUpdateController now imports Play app-update classes directly, so cutting the aar dep breaks omaha java compile; upstream dep restored
 src-fix/fix-android-download-obfuscation-154.patch
 #src-fix/restore-sync-service-154.patch # Lumo: removed in ungoogled removal (build #10)
 Cromite/UI/Enable-darken-websites-checkbox-in-themes.patch
