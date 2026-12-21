@@ -20,10 +20,11 @@ diff --git a/android_webview/BUILD.gn b/android_webview/BUILD.gn
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 --- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
 +++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
-@@ -189,6 +189,8 @@
+@@ -189,6 +189,9 @@
      "HAS_64_BIT_POINTERS=$has_64_bit_pointers",
      "HAS_MEMORY_TAGGING=$has_memory_tagging",
      "IS_ANDROID=$is_android",
++    "IS_DESKTOP_ANDROID=false",
 +    "IS_DESKTOP_ANDROID_FALSE=false",
 +    "IS_DESKTOP_ANDROID_THORIUM=$is_desktop_android_thorium",
      "IS_CHROMEOS=$is_chromeos",
@@ -103,14 +104,14 @@ diff --git a/build/BUILD.gn b/build/BUILD.gn
  buildflag_header("android_buildflags") {
    header = "android_buildflags.h"
 -  flags = [ "IS_DESKTOP_ANDROID=$is_desktop_android" ]
-+  flags = [ "IS_DESKTOP_ANDROID_THORIUM=$is_desktop_android_thorium", "IS_DESKTOP_ANDROID_FALSE=false" ]
++  flags = [ "IS_DESKTOP_ANDROID=false", "IS_DESKTOP_ANDROID_THORIUM=$is_desktop_android_thorium", "IS_DESKTOP_ANDROID_FALSE=false" ]
  }
  
  if (build_with_chromium) {
 diff --git a/build/android/java/templates/BuildConfig.template b/build/android/java/templates/BuildConfig.template
 --- a/build/android/java/templates/BuildConfig.template
 +++ b/build/android/java/templates/BuildConfig.template
-@@ -108,10 +108,12 @@
+@@ -108,10 +108,14 @@
      // DeviceInfo.java since this is the source of truth for isDesktop check.
      // (TODO: crbug.com/430983585) Clean up this flag once the desktop
      // build is fully functional.
@@ -119,10 +120,12 @@ diff --git a/build/android/java/templates/BuildConfig.template b/build/android/j
 +#if defined(_IS_DESKTOP_ANDROID_THORIUM)
 +    public static boolean IS_DESKTOP_ANDROID_THORIUM = true;
 +    public static boolean IS_DESKTOP_ANDROID_FALSE;
++    public static boolean IS_DESKTOP_ANDROID;
  #else
 -    public static boolean IS_DESKTOP_ANDROID;
 +    public static boolean IS_DESKTOP_ANDROID_THORIUM;
 +    public static boolean IS_DESKTOP_ANDROID_FALSE;
++    public static boolean IS_DESKTOP_ANDROID;
  #endif
  
      // Use to check if proguard is enabled for the current build.
