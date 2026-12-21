@@ -235,11 +235,12 @@ diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
 diff --git a/chrome/android/chrome_public_apk_tmpl.gni b/chrome/android/chrome_public_apk_tmpl.gni
 --- a/chrome/android/chrome_public_apk_tmpl.gni
 +++ b/chrome/android/chrome_public_apk_tmpl.gni
-@@ -43,7 +43,7 @@
+@@ -43,7 +43,8 @@
    "enable_vr=$enable_vr",
    "enable_openxr=$enable_openxr",
    "enable_arcore=$enable_arcore",
 -  "is_desktop_android=$is_desktop_android",
++  "is_desktop_android=false",
 +  "is_desktop_android_thorium=$is_desktop_android_thorium",
    "enable_screen_capture=$enable_screen_capture",
    "use_proprietary_codecs=$proprietary_codecs",
@@ -5453,11 +5454,12 @@ diff --git a/extensions/browser/extension_util_unittest.cc b/extensions/browser/
 diff --git a/extensions/buildflags/BUILD.gn b/extensions/buildflags/BUILD.gn
 --- a/extensions/buildflags/BUILD.gn
 +++ b/extensions/buildflags/BUILD.gn
-@@ -16,7 +16,8 @@
+@@ -16,7 +16,9 @@
    header = "buildflags.h"
    flags = [
      "ENABLE_EXTENSIONS=$enable_extensions",
 -    "ENABLE_DESKTOP_ANDROID_EXTENSIONS=$enable_desktop_android_extensions",
++    "ENABLE_DESKTOP_ANDROID_EXTENSIONS=false",
 +    "ENABLE_DESKTOP_ANDROID_EXTENSIONS_THORIUM=$enable_desktop_android_extensions_thorium",
 +    "ENABLE_DESKTOP_ANDROID_EXTENSIONS_FALSE=false",
      "ENABLE_EXTENSIONS_CORE=$enable_extensions_core",
@@ -5774,11 +5776,12 @@ diff --git a/third_party/libvpx/BUILD.gn b/third_party/libvpx/BUILD.gn
 diff --git a/tools/grit/grit_args.gni b/tools/grit/grit_args.gni
 --- a/tools/grit/grit_args.gni
 +++ b/tools/grit/grit_args.gni
-@@ -34,7 +34,8 @@
+@@ -34,7 +34,9 @@
    # Mac wants Title Case strings.
    "use_titlecase=${is_mac}",
  
 -  "is_desktop_android=${is_desktop_android}",
++  "is_desktop_android=false",
 +  "is_desktop_android_false=${is_desktop_android_false}",
 +  "is_desktop_android_thorium=${is_desktop_android_thorium}",
  ]
