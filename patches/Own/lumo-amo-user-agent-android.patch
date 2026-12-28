@@ -1,0 +1,339 @@
+subject: AMO-only Firefox user-agent on Android (desktop 0058 port)
+
+addons.mozilla.org (and subdomains) only ever sees a Firefox
+user-agent, so AMO offers its install flow ending in an .xpi download
+that the 0056 paths turn into the regular install confirmation
+dialog. No other host is affected and the browser-wide UA is never
+changed.
+
+Two layers, because Android has no TabFeatures::Init attach point:
+the desktop per-tab WebContents override helper (attached for every
+WebContents in ChromeContentBrowserClient::OnWebContentsCreated,
+inert until the tab navigates to AMO, restoring any previous
+override when it leaves; desktop debug-milestone logging replaced by
+VLOG) covers navigator.userAgent and tab requests, and a
+network-layer rule next to the existing Opera add-ons rule in
+url_request_http_job.cc covers subresource/download requests that
+carry no tab override. The Firefox UA string matches the desktop
+patch so AMO serves the desktop install link flow.
+---
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1021,6 +1021,8 @@
+     "global_features.cc",
+     "icon_manager.cc",
+     "intranet_redirect_detector.cc",
++    "lumo/lumo_amo_user_agent_helper.cc",
++    "lumo/lumo_amo_user_agent_helper.h",
+     "lumo/lumo_extension_update_notifier.cc",
+     "lumo/lumo_extension_update_notifier.h",
+     "lumo/lumo_site_block.cc",
+diff --git a/chrome/browser/lumo/lumo_amo_user_agent_helper.cc b/chrome/browser/lumo/lumo_amo_user_agent_helper.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.cc
+@@ -0,0 +1,149 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
++
++#include <string>
++
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "url/gurl.h"
++
++namespace lumo {
++
++namespace {
++
++// The Firefox release UA AMO checks for. AMO only sniffs the UA
++// string (it does not require Firefox's client-hints shape), so the
++// UA-CH metadata override is left unset.
++constexpr char kFirefoxUserAgent[] =
++    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
++    "Gecko/20100101 Firefox/133.0";
++
++constexpr char kAmoHost[] = "addons.mozilla.org";
++
++}  // namespace
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(LumoAmoUserAgentHelper);
++
++LumoAmoUserAgentHelper::LumoAmoUserAgentHelper(
++    content::WebContents* web_contents)
++    : content::WebContentsUserData<LumoAmoUserAgentHelper>(*web_contents),
++      content::WebContentsObserver(web_contents) {}
++
++LumoAmoUserAgentHelper::~LumoAmoUserAgentHelper() = default;
++
++// static
++bool LumoAmoUserAgentHelper::IsAmoUrl(const GURL& url) {
++  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
++    return false;
++  }
++  const std::string_view host = url.host();
++  return host == kAmoHost ||
++         base::EndsWith(host, ".addons.mozilla.org",
++                        base::CompareCase::INSENSITIVE_ASCII);
++}
++
++void LumoAmoUserAgentHelper::DidStartNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() ||
++      navigation_handle->IsSameDocument()) {
++    return;
++  }
++  if (IsAmoUrl(navigation_handle->GetURL())) {
++    ApplyOverride(navigation_handle, "navigation start");
++  } else if (amo_override_applied_) {
++    RestoreOverride(navigation_handle, "navigation start");
++  }
++}
++
++void LumoAmoUserAgentHelper::DidRedirectNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() || amo_override_applied_) {
++    return;
++  }
++  // DidStartNavigation only sees the first URL of a redirect chain,
++  // so a chain that enters AMO on a later hop (shortened links,
++  // redirector pages) reached AMO with the real UA. Re-check the
++  // whole chain when a redirect lands.
++  for (const GURL& url : navigation_handle->GetRedirectChain()) {
++    if (IsAmoUrl(url)) {
++      ApplyOverride(navigation_handle, "redirect chain entered AMO");
++      return;
++    }
++  }
++}
++
++void LumoAmoUserAgentHelper::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() ||
++      navigation_handle->IsSameDocument() ||
++      !navigation_handle->HasCommitted()) {
++    return;
++  }
++  // Last word: judge by the URL that actually committed. This
++  // catches chains whose AMO hop was only visible at the end, and
++  // undoes the override when a navigation that started on AMO
++  // committed somewhere else.
++  if (IsAmoUrl(navigation_handle->GetURL())) {
++    if (!amo_override_applied_) {
++      ApplyOverride(nullptr, "navigation finish");
++    }
++  } else if (amo_override_applied_) {
++    RestoreOverride(nullptr, "navigation finish");
++  }
++}
++
++void LumoAmoUserAgentHelper::ApplyOverride(
++    content::NavigationHandle* navigation_handle,
++    const char* reason) {
++  content::WebContents* contents = web_contents();
++  if (!contents) {
++    return;
++  }
++  if (navigation_handle) {
++    // Order matters (see the class comment): flag the navigation
++    // first, then install the override value the content layer reads
++    // when it rebuilds this navigation's headers. A null handle means
++    // the navigation has already committed; only the WebContents
++    // override (used by later requests and navigations) is updated.
++    navigation_handle->SetIsOverridingUserAgent(true);
++  }
++  if (amo_override_applied_) {
++    return;
++  }
++  saved_override_ = contents->GetUserAgentOverride();
++  blink::UserAgentOverride ua_override;
++  ua_override.ua_string_override = kFirefoxUserAgent;
++  contents->SetUserAgentOverride(ua_override,
++                                 /*override_in_new_tabs=*/false);
++  amo_override_applied_ = true;
++  VLOG(1) << "Lumo AMO user-agent override applied: " << reason;
++}
++
++void LumoAmoUserAgentHelper::RestoreOverride(
++    content::NavigationHandle* navigation_handle,
++    const char* reason) {
++  content::WebContents* contents = web_contents();
++  if (!contents) {
++    return;
++  }
++  if (navigation_handle) {
++    navigation_handle->SetIsOverridingUserAgent(false);
++  }
++  if (!amo_override_applied_) {
++    return;
++  }
++  contents->SetUserAgentOverride(
++      saved_override_.value_or(blink::UserAgentOverride()),
++      /*override_in_new_tabs=*/false);
++  saved_override_.reset();
++  amo_override_applied_ = false;
++  VLOG(1) << "Lumo AMO user-agent override restored: " << reason;
++}
++
++}  // namespace lumo
+diff --git a/chrome/browser/lumo/lumo_amo_user_agent_helper.h b/chrome/browser/lumo/lumo_amo_user_agent_helper.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.h
+@@ -0,0 +1,100 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
++#define CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
++
++#include <optional>
++
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++
++namespace content {
++class NavigationHandle;
++class WebContents;
++}  // namespace content
++
++class GURL;
++
++namespace lumo {
++
++// Lumo (patch 0058, task 46): per-tab helper that makes requests to
++// addons.mozilla.org (AMO) carry a Firefox user-agent, so AMO offers
++// its "Add to Firefox" install flow (which ends in an .xpi download
++// that patch 0056 turns into a normal install prompt) instead of
++// telling the user to download Firefox. The browser-wide UA is never
++// changed: the override is installed on the tab's WebContents only
++// while the tab navigates on AMO, and removed again when it leaves.
++//
++// How it works: at DidStartNavigation for a main-frame navigation to
++// AMO, the navigation is flagged with
++// NavigationHandle::SetIsOverridingUserAgent(true) (the API meant to
++// be called from exactly this observer point; the content layer then
++// rebuilds the request headers and the commit params with the
++// override) and the WebContents UA override is set to the Firefox
++// string. Navigating away clears both. DidStartNavigation only sees
++// the first URL of a redirect chain, so DidRedirectNavigation
++// re-checks the whole chain and DidFinishNavigation re-checks the
++// committed URL, applying the override late when a chain enters AMO
++// mid-way. Android port notes: the desktop attach point
++// (TabFeatures::Init) does not exist here, so
++// ChromeContentBrowserClient::OnWebContentsCreated creates the helper
++// for every WebContents, and the desktop debug-milestone logging is
++// replaced by VLOG. A network-layer rule in url_request_http_job.cc
++// complements this helper for subresource/download requests. Known
++// limits: pages restored from the
++// back-forward cache fire no navigation events, so a restored AMO
++// page keeps whatever UA state the restore leaves it with, and
++// prerendered pages are not covered.
++class LumoAmoUserAgentHelper
++    : public content::WebContentsUserData<LumoAmoUserAgentHelper>,
++      public content::WebContentsObserver {
++ public:
++  explicit LumoAmoUserAgentHelper(content::WebContents* web_contents);
++  LumoAmoUserAgentHelper(const LumoAmoUserAgentHelper&) = delete;
++  LumoAmoUserAgentHelper& operator=(const LumoAmoUserAgentHelper&) = delete;
++  ~LumoAmoUserAgentHelper() override;
++
++  // content::WebContentsObserver:
++  void DidStartNavigation(
++      content::NavigationHandle* navigation_handle) override;
++  void DidRedirectNavigation(
++      content::NavigationHandle* navigation_handle) override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
++
++ private:
++  friend class content::WebContentsUserData<LumoAmoUserAgentHelper>;
++
++  static bool IsAmoUrl(const GURL& url);
++
++  // Installs the Firefox UA override (flagging |navigation_handle|
++  // first when one is given) (VLOG only). When the
++  // override is already in place only the navigation is flagged.
++  // |reason| names the observer point that asked for the override
++  // and lands in the VLOG line.
++  void ApplyOverride(content::NavigationHandle* navigation_handle,
++                     const char* reason);
++
++  // Removes the override again, restoring the one that was in place
++  // before (see |saved_override_|), (VLOG only). No-op
++  // when the override is not in place.
++  void RestoreOverride(content::NavigationHandle* navigation_handle,
++                       const char* reason);
++
++  // True while this tab's WebContents UA override holds the Firefox
++  // string installed by this helper. The override that was in place
++  // before (usually empty; could be a DevTools emulation override)
++  // is saved in |saved_override_| and restored when the tab leaves
++  // AMO, so this helper never destroys an override it did not set.
++  bool amo_override_applied_ = false;
++  std::optional<blink::UserAgentOverride> saved_override_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++}  // namespace lumo
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -118,6 +118,7 @@
+ #include "chrome/browser/language_detection/language_detection_model_service_factory.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/loader/keep_alive_request_tracker.h"
++#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
+ #include "chrome/browser/lumo/lumo_site_block.h"
+ #include "chrome/browser/media/audio_service_util.h"
+ #include "chrome/browser/media/autoplay_policy_status_observer.h"
+@@ -9027,6 +9028,13 @@
+   // WebContentsObservers goes through the separate function, to ensure that the
+   // (rare) additions of universal helpers are code reviewed by separate OWNERS.
+   AttachUniversalWebContentsObservers(web_contents);
++  // Lumo (Android port of desktop patch 0058): per-tab Firefox
++  // user-agent override for addons.mozilla.org only. Android has no
++  // TabFeatures::Init (the desktop attach point), so every WebContents
++  // gets the helper here; it stays inert until the tab navigates to
++  // AMO, and a discarded tab's replacement WebContents is created
++  // through this same path.
++  lumo::LumoAmoUserAgentHelper::CreateForWebContents(web_contents);
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -504,6 +504,20 @@
+           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
+           "Gecko) Chrome/150.0.0.0 Safari/537.36 OPR/118.0.0.0");
+     }
++    // Lumo (Android port of desktop patch 0058): addons.mozilla.org
++    // only ever sees a Firefox user-agent, so AMO offers its install
++    // flow (ending in an .xpi download that patch 0056 turns into the
++    // regular install confirmation dialog). This network-layer rule
++    // complements the per-tab WebContents override in
++    // LumoAmoUserAgentHelper: it also covers subresource and download
++    // requests that carry no tab override. No other host is affected.
++    if (host == "addons.mozilla.org" ||
++        host.ends_with(".addons.mozilla.org")) {
++      request_info_.extra_headers.SetHeader(
++          HttpRequestHeaders::kUserAgent,
++          "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
++          "Gecko/20100101 Firefox/133.0");
++    }
+   }
+ 
+   AddExtraHeaders();
