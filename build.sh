@@ -449,6 +449,21 @@ for _sf in components/google/core/common/google_util.cc \
   fi
 done
 echo "search URLs: intact"
+# Lumo desktop-parity defaults (Own layer): tracking protection strict
+# defaults, Safe Browsing extended-reporting opt-in off, DevTools ja.
+grep -q "CookieControlsMode::kBlockThirdParty" \
+  src/components/content_settings/core/browser/cookie_settings.cc \
+  || { echo "FATAL: third-party cookies not blocked by default"; exit 1; }
+grep -q "lumo_set_bool_if_default(prefs::kEnableDoNotTrack, true)" \
+  src/chrome/browser/profiles/profile_impl.cc \
+  || { echo "FATAL: tracking protection strict defaults missing"; exit 1; }
+grep -q "kSafeBrowsingExtendedReportingOptInAllowed, false" \
+  src/components/safe_browsing/core/common/safe_browsing_prefs.cc \
+  || { echo "FATAL: Safe Browsing extended reporting opt-in not off by default"; exit 1; }
+grep -q "defaultValue: 'ja'" \
+  src/third_party/devtools-frontend/src/front_end/ui/settings/MainSettings.ts \
+  || { echo "FATAL: DevTools default language is not ja"; exit 1; }
+echo "lumo parity defaults: verified"
 
 for _d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
   # Only the PNGs listed in chrome/android/BUILD.gn sources; the

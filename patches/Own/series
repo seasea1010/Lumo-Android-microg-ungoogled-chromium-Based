@@ -32,3 +32,6 @@ fix-task-manager-narrow-layout.patch
 localize-settings-strings-ja.patch
 fix-phone-toolbar-extensions-width.patch
 lumo-sidebar-android.patch
+lumo-tracking-protection-strict-defaults.patch
+lumo-safe-browsing-privacy-default.patch
+devtools-default-language-ja.patch

@@ -1,0 +1,87 @@
+subject: Lumo tracking protection strict defaults on Android
+
+Desktop Lumo has the tracking protection strict mode as a Labs
+experiment (desktop patch 0016, off by default): block third-party
+cookies, send Do Not Track, enable Global Privacy Control, and turn
+the ad privacy (Privacy Sandbox) features off. Android has no Labs,
+so apply the same values as defaults instead:
+
+- Third-party cookies are blocked by default (the registered
+  default of kCookieControlsMode changes from incognito-only to
+  block; a value the user picked in settings is untouched).
+- Do Not Track / Global Privacy Control on and the Privacy Sandbox
+  ad features off, written once from ProfileImpl::DoFinalInit only
+  while each pref is still at its registered default, so changing
+  any of them in settings sticks (unlike the desktop experiment,
+  which re-applies on every startup while enabled). Prefs that are
+  not registered on Android are skipped.
+- Hyperlink auditing (ping) off by default, matching the privacy
+  direction of the desktop plan; it can be re-enabled by policy.
+
+All values stay visible and editable in the normal settings UI.
+---
+diff --git a/components/content_settings/core/browser/cookie_settings.cc b/components/content_settings/core/browser/cookie_settings.cc
+--- a/components/content_settings/core/browser/cookie_settings.cc
++++ b/components/content_settings/core/browser/cookie_settings.cc
+@@ -78,7 +78,7 @@ void CookieSettings::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterIntegerPref(
+       prefs::kCookieControlsMode,
+-      static_cast<int>(CookieControlsMode::kIncognitoOnly),
++      static_cast<int>(CookieControlsMode::kBlockThirdParty),
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ }
+ 
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -1543,7 +1543,7 @@ void ChromeContentBrowserClient::RegisterLocalStatePrefs(
+ void ChromeContentBrowserClient::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(prefs::kDisable3DAPIs, false);
+-  registry->RegisterBooleanPref(prefs::kEnableHyperlinkAuditing, true);
++  registry->RegisterBooleanPref(prefs::kEnableHyperlinkAuditing, false);
+   // Register user prefs for mapping SitePerProcess and IsolateOrigins in
+   // user policy in addition to the same named ones in Local State (which are
+   // used for mapping the command-line flags).
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -149,6 +149,7 @@
+ #include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
++#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/profile_metrics/browser_profile_type.h"
+@@ -737,6 +738,29 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+ 
+   PrefService* prefs = GetPrefs();
+ 
++  // Lumo Android: tracking protection strict defaults (desktop
++  // patch 0016 equivalent). Android has no Labs experiment to opt
++  // in with, so the strict values are the defaults: send Do Not
++  // Track, enable Global Privacy Control, and turn the ad privacy
++  // (Privacy Sandbox) features off. Third-party cookie blocking
++  // is the registered default of kCookieControlsMode (see
++  // cookie_settings.cc). Each value is written only while the
++  // pref is still at its registered default, so a choice made in
++  // settings is never overwritten on later starts; prefs that are
++  // not registered on this platform are skipped.
++  auto lumo_set_bool_if_default = [prefs](const char* name, bool value) {
++    const PrefService::Preference* pref = prefs->FindPreference(name);
++    if (pref && pref->IsDefaultValue()) {
++      prefs->SetBoolean(name, value);
++    }
++  };
++  lumo_set_bool_if_default(prefs::kEnableDoNotTrack, true);
++  lumo_set_bool_if_default(prefs::kEnableGPC, true);
++  lumo_set_bool_if_default(prefs::kPrivacySandboxM1TopicsEnabled, false);
++  lumo_set_bool_if_default(prefs::kPrivacySandboxM1FledgeEnabled, false);
++  lumo_set_bool_if_default(prefs::kPrivacySandboxM1AdMeasurementEnabled,
++                           false);
++
+   // Do not override the existing pref in case a profile directory is copied, or
+   // if the file system does not support creation time and the property (i.e.
+   // st_ctim in posix which is actually the last status change time when the
