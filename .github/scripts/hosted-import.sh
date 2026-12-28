@@ -8,7 +8,8 @@ AUTH=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+
 meta=$(curl -fsSL "${AUTH[@]}" "${API}/actions/runs/${RUN}/artifacts?name=build-tree-${ARCH}")
 read -r AID ASIZE <<< "$(python3 -c "
 import json,sys
-arts=json.loads(sys.argv[1])['artifacts']
+arts=[a for a in json.loads(sys.argv[1])['artifacts'] if not a.get('expired')]
+arts.sort(key=lambda a: a['created_at'], reverse=True)
 print(arts[0]['id'], arts[0]['size_in_bytes']) if arts else print('', '')" "$meta")"
 if [ -z "${AID}" ]; then
     echo "FATAL: run ${RUN} has no build-tree-${ARCH} artifact to resume from"
@@ -33,6 +34,12 @@ while :; do
             break
         fi
     fi
+    if [ "$have" -ge "$ASIZE" ]; then
+        # Full-size but unverifiable: the bytes are corrupt and a
+        # ranged resume can never repair them. Start over.
+        echo "downloaded archive is corrupt; discarding and retrying from scratch"
+        rm -f "$zip"
+    fi
     tries=$((tries+1))
     if [ "$tries" -ge 20 ]; then
         echo "FATAL: could not fetch an intact build tree after ${tries} attempts (${have}/${ASIZE})"
@@ -47,5 +54,20 @@ mkdir -p "${UGC_WORK}"
 zstd -dc -T0 "$_tar" | tar -xf - -C "${UGC_WORK}"
 rm -rf "$dl"
 echo "::endgroup::"
+
+# hosted-export.sh scrubbed the Google credentials out of args.gn
+# before packing (public-repo artifacts are downloadable); put them
+# back from this stage's secrets so gn/ninja see the original args.
+_args="${UGC_WORK}/src/out/Default/args.gn"
+if [ -f "$_args" ] && [ -n "${GOOGLE_DEFAULT_CLIENT_ID:-}" ] && [ -n "${GOOGLE_DEFAULT_CLIENT_SECRET:-}" ] \
+   && ! grep -q '^google_default_client_id' "$_args"; then
+    _cid="$(printf '%s' "$GOOGLE_DEFAULT_CLIENT_ID" | tr -d '[:space:]')"
+    _csecret="$(printf '%s' "$GOOGLE_DEFAULT_CLIENT_SECRET" | tr -d '[:space:]')"
+    _apikey="$(printf '%s' "${GOOGLE_API_KEY:-}" | tr -d '[:space:]')"
+    printf 'google_default_client_id = "%s"\n' "$_cid" >> "$_args"
+    printf 'google_default_client_secret = "%s"\n' "$_csecret" >> "$_args"
+    [ -n "$_apikey" ] && printf 'google_api_key = "%s"\n' "$_apikey" >> "$_args"
+    echo "re-injected Google credentials into args.gn"
+fi
 
 df -h / /mnt
