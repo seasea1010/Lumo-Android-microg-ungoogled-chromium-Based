@@ -1,0 +1,561 @@
+subject: Add Lumo Embed input (desktop 0061 port)
+
+Android form of desktop patch 0061. The desktop form forwards
+mouse/keyboard events into the parked window; Android input goes
+through an accessibility service the user explicitly enables in
+system settings. Commands map to gestures: tap, longpress, swipe,
+scroll, back/home/recents, text <base64-utf8> (sets the focused
+input field; there is no per-character key injection through
+accessibility), and navigate <url> (http/https only, as on desktop).
+Coordinates are in the announced capture frame space when capture
+has run, otherwise display pixels. Consent is layered: the Embed
+link must be enabled for the allowed app with its token (0059), the
+separate input switch must be on (off by default), and the Lumo
+Embed accessibility service must be enabled in Android settings;
+without all three every command is rejected, so silent operation is
+not possible. The service ignores accessibility events and reads no
+screen content except the focused input node for the text command.
+The settings dialog links to accessibility settings and reports
+whether the service is on. Series: after
+lumo-embed-capture-android.
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 097dccc..f7b68a5 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -669,6 +669,7 @@ chrome_java_resources = [
+   "java/res/xml/google_services_preferences.xml",
+   "java/res/xml/homepage_preferences.xml",
+   "java/res/xml/legal_information_preferences.xml",
++  "java/res/xml/lumo_embed_accessibility_service.xml",
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+   "java/res/xml/personalize_google_services_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 8020a2b..60fe118 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -39,6 +39,8 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedAccessibilityService.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedInput.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 0d5f892..c9fece9 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1302,6 +1302,20 @@ by a child template that "extends" this file.
+             android:excludeFromRecents="true"
+             android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+ 
++        <!-- Lumo Embed input (desktop patch 0061 port): accessibility
++             service the user must explicitly enable in system settings
++             before any input command can run. -->
++        <service android:name="org.chromium.chrome.browser.lumo.LumoEmbedAccessibilityService"
++            android:label="@string/lumo_embed_accessibility_label"
++            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.accessibilityservice.AccessibilityService" />
++            </intent-filter>
++            <meta-data android:name="android.accessibilityservice"
++                android:resource="@xml/lumo_embed_accessibility_service" />
++        </service>
++
+         <service android:name="org.chromium.chrome.browser.app.bluetooth.BluetoothNotificationService"
+             android:exported="false"/>
+ 
+diff --git a/chrome/android/java/res/xml/lumo_embed_accessibility_service.xml b/chrome/android/java/res/xml/lumo_embed_accessibility_service.xml
+new file mode 100644
+index 0000000..c26cbdf
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_embed_accessibility_service.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Lumo Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<!-- Lumo Embed input (desktop patch 0061 port). Gestures and the
++     focused input node only; events are ignored by the service. -->
++<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
++    android:accessibilityEventTypes="typeWindowStateChanged"
++    android:accessibilityFeedbackType="feedbackGeneric"
++    android:accessibilityFlags="flagDefault"
++    android:canPerformGestures="true"
++    android:canRetrieveWindowContent="true"
++    android:description="@string/lumo_embed_accessibility_description"
++    android:notificationTimeout="100" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+index 1ea85ad..ee41b3a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+@@ -175,6 +175,7 @@ public final class LumoEmbed {
+      */
+     public static void maybeStart(Context context) {
+         registerHandler(LumoEmbedCapture.getInstance());
++        registerHandler(LumoEmbedInput.getInstance());
+         if (!isEnabled(context) || LumoEmbedService.isRunning()) return;
+         context.startService(new Intent(context, LumoEmbedService.class));
+     }
+@@ -465,7 +466,31 @@ public final class LumoEmbed {
+         captureMessage.setText(R.string.lumo_embed_capture_message);
+         layout.addView(captureMessage);
+ 
+-        // Input section is appended here by patch 0061.
++        // Input section (patch 0061): its own switch, off by default,
++        // plus the system accessibility service the user must enable
++        // separately. Both are required for any input command.
++        CheckBox inputEnable = new CheckBox(activity);
++        inputEnable.setText(R.string.lumo_embed_input_enable);
++        inputEnable.setChecked(LumoEmbedInput.isInputEnabled(activity));
++        layout.addView(inputEnable);
++        TextView inputMessage = new TextView(activity);
++        inputMessage.setText(R.string.lumo_embed_input_message);
++        layout.addView(inputMessage);
++        TextView accessibilityStatus = new TextView(activity);
++        accessibilityStatus.setText(
++                LumoEmbedAccessibilityService.instance() != null
++                        ? R.string.lumo_embed_input_accessibility_on
++                        : R.string.lumo_embed_input_accessibility_off);
++        layout.addView(accessibilityStatus);
++        Button openAccessibility = new Button(activity);
++        openAccessibility.setText(R.string.lumo_embed_input_open_accessibility);
++        openAccessibility.setOnClickListener(
++                v ->
++                        activity.startActivity(
++                                new Intent(
++                                        android.provider.Settings
++                                                .ACTION_ACCESSIBILITY_SETTINGS)));
++        layout.addView(openAccessibility);
+ 
+         ScrollView scroll = new ScrollView(activity);
+         scroll.addView(layout);
+@@ -530,6 +555,8 @@ public final class LumoEmbed {
+                                     .commit();
+                             LumoEmbedCapture.setCaptureEnabled(
+                                     activity, captureEnable.isChecked());
++                            LumoEmbedInput.setInputEnabled(
++                                    activity, inputEnable.isChecked());
+                             if (enable.isChecked()) {
+                                 requestNotificationPermission(activity);
+                                 // Restart so a changed allowed package or
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedAccessibilityService.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedAccessibilityService.java
+new file mode 100644
+index 0000000..05e25bd
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedAccessibilityService.java
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.accessibilityservice.AccessibilityService;
++import android.content.Intent;
++import android.view.accessibility.AccessibilityEvent;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Accessibility service for Embed input (desktop patch 0061 port).
++ *
++ * <p>This service exists only so {@link LumoEmbedInput} can dispatch
++ * gestures and global actions after the user has explicitly enabled
++ * it in Android accessibility settings, on top of the Embed link and
++ * input switches. It deliberately does nothing with accessibility
++ * events: it does not observe, record, or read screen content. The
++ * only window content it ever touches is the focused input node,
++ * when an authenticated {@code text} command sets its text.
++ *
++ * <p>Enabling it is a system-settings action by the user; the app
++ * cannot enable it programmatically, and turning it off there (or
++ * turning off the input switch in Lumo settings) immediately makes
++ * every input command fail.
++ */
++@NullMarked
++public final class LumoEmbedAccessibilityService extends AccessibilityService {
++    private static @Nullable LumoEmbedAccessibilityService sInstance;
++
++    public static @Nullable LumoEmbedAccessibilityService instance() {
++        return sInstance;
++    }
++
++    @Override
++    protected void onServiceConnected() {
++        sInstance = this;
++    }
++
++    @Override
++    public boolean onUnbind(@Nullable Intent intent) {
++        if (sInstance == this) sInstance = null;
++        return super.onUnbind(intent);
++    }
++
++    @Override
++    public void onDestroy() {
++        if (sInstance == this) sInstance = null;
++        super.onDestroy();
++    }
++
++    @Override
++    public void onAccessibilityEvent(@Nullable AccessibilityEvent event) {
++        // Intentionally ignored: this service is an input actuator
++        // for authenticated Embed commands, not an observer.
++    }
++
++    @Override
++    public void onInterrupt() {}
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedInput.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedInput.java
+new file mode 100644
+index 0000000..c1eaf18
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedInput.java
+@@ -0,0 +1,291 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.accessibilityservice.AccessibilityService;
++import android.accessibilityservice.GestureDescription;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Path;
++import android.net.Uri;
++import android.os.Bundle;
++import android.util.Base64;
++import android.view.accessibility.AccessibilityNodeInfo;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Input for the Lumo Embed link (desktop patch 0061 port).
++ *
++ * <p>The desktop form forwards mouse/keyboard events into the parked
++ * window. Android has no such injection path for another app's
++ * window; the platform route is an accessibility service the user
++ * explicitly enables in system settings, which can dispatch gestures
++ * and global actions. Commands therefore map to gestures:
++ *
++ * <ul>
++ *   <li>{@code tap <x> <y>}, {@code longpress <x> <y>},
++ *       {@code swipe <x1> <y1> <x2> <y2> <ms>},
++ *       {@code scroll <x> <y> <dy>} (positive dy scrolls content up)
++ *   <li>{@code back}, {@code home}, {@code recents}
++ *   <li>{@code text <base64-utf8>} sets the text of the focused input
++ *       field (replacing its content; there is no per-character key
++ *       injection through accessibility, so desktop {@code key}/
++ *       {@code char} map to this)
++ *   <li>{@code navigate <url>} opens an http/https URL in Lumo
++ *       (other schemes are rejected, as on desktop)
++ * </ul>
++ *
++ * <p>Coordinates are in the announced capture frame space when
++ * capture has run (patch 0060), otherwise display pixels; they are
++ * scaled to display pixels here. Replies are {@code input_ok} or
++ * {@code error <code>}.
++ *
++ * <p>Consent model: the Embed link must be enabled for the allowed
++ * app with its token (0059), the separate input switch in the
++ * settings dialog must be on (off by default), and the user must
++ * have enabled {@link LumoEmbedAccessibilityService} in Android
++ * accessibility settings. Without all three, every command is
++ * rejected ({@code input_disabled} /
++ * {@code accessibility_not_enabled}), so silent operation is not
++ * possible. The accessibility service itself ignores accessibility
++ * events and reads no screen content except the focused input node
++ * for the {@code text} command.
++ */
++@NullMarked
++public final class LumoEmbedInput implements LumoEmbed.CommandHandler {
++    private static final String KEY_INPUT_ENABLED = "input_enabled";
++    private static final int MAX_TEXT_BYTES = 4096;
++
++    private static final LumoEmbedInput INSTANCE = new LumoEmbedInput();
++
++    public static LumoEmbedInput getInstance() {
++        return INSTANCE;
++    }
++
++    private LumoEmbedInput() {}
++
++    public static boolean isInputEnabled(Context context) {
++        return LumoEmbed.prefs(context).getBoolean(KEY_INPUT_ENABLED, false);
++    }
++
++    public static void setInputEnabled(Context context, boolean enabled) {
++        LumoEmbed.prefs(context).edit().putBoolean(KEY_INPUT_ENABLED, enabled).commit();
++    }
++
++    @Override
++    public String statusToken(Context context) {
++        return "input="
++                + (!isInputEnabled(context)
++                        ? "off"
++                        : LumoEmbedAccessibilityService.instance() != null
++                                ? "ready"
++                                : "no_accessibility");
++    }
++
++    @Override
++    public void onSessionClosed() {}
++
++    @Override
++    public boolean handle(Context context, LumoEmbed.SessionWriter writer, String line) {
++        if (!isInputCommand(line)) return false;
++        if (!isInputEnabled(context)) {
++            writer.sendLine("error input_disabled");
++            return true;
++        }
++        LumoEmbedAccessibilityService service = LumoEmbedAccessibilityService.instance();
++        if (service == null) {
++            writer.sendLine("error accessibility_not_enabled");
++            return true;
++        }
++        try {
++            dispatch(context, service, writer, line);
++        } catch (NumberFormatException | IndexOutOfBoundsException e) {
++            writer.sendLine("error bad_input_command");
++        }
++        return true;
++    }
++
++    private boolean isInputCommand(String line) {
++        return line.startsWith("tap ")
++                || line.startsWith("longpress ")
++                || line.startsWith("swipe ")
++                || line.startsWith("scroll ")
++                || line.equals("back")
++                || line.equals("home")
++                || line.equals("recents")
++                || line.startsWith("text ")
++                || line.startsWith("navigate ");
++    }
++
++    private void dispatch(
++            Context context,
++            LumoEmbedAccessibilityService service,
++            LumoEmbed.SessionWriter writer,
++            String line) {
++        String[] parts = line.split(" ");
++        switch (parts[0]) {
++            case "tap" -> gesture(service, writer, point(parts, 1, 2), null, 1);
++            case "longpress" -> gesture(service, writer, point(parts, 1, 2), null, 600);
++            case "swipe" -> {
++                int duration = clamp(parseInt(parts[5]), 50, 5000);
++                gesture(service, writer, point(parts, 1, 2), point(parts, 3, 4), duration);
++            }
++            case "scroll" -> {
++                float[] from = point(parts, 1, 2);
++                float dy = scaleY(context, parseInt(parts[3]));
++                gesture(
++                        service,
++                        writer,
++                        from,
++                        new float[] {from[0], from[1] - dy},
++                        300);
++            }
++            case "back" -> global(service, writer, AccessibilityService.GLOBAL_ACTION_BACK);
++            case "home" -> global(service, writer, AccessibilityService.GLOBAL_ACTION_HOME);
++            case "recents" ->
++                    global(service, writer, AccessibilityService.GLOBAL_ACTION_RECENTS);
++            case "text" -> setText(service, writer, parts[1]);
++            case "navigate" -> navigate(context, writer, line.substring("navigate ".length()));
++            default -> writer.sendLine("error unknown_command");
++        }
++    }
++
++    private int parseInt(String value) {
++        return Integer.parseInt(value);
++    }
++
++    private int clamp(int value, int min, int max) {
++        return Math.max(min, Math.min(max, value));
++    }
++
++    /** Parses a coordinate pair and scales frame space to display pixels. */
++    private float[] point(String[] parts, int xIndex, int yIndex) {
++        // Scaling needs a context for display size; the accessibility
++        // service is one, and it is the same display capture announced.
++        Context context = LumoEmbedAccessibilityService.instance();
++        float x = parseInt(parts[xIndex]);
++        float y = parseInt(parts[yIndex]);
++        if (context != null && LumoEmbedCapture.frameWidth() > 0) {
++            x = x * displayWidth(context) / LumoEmbedCapture.frameWidth();
++            y = y * displayHeight(context) / LumoEmbedCapture.frameHeight();
++        }
++        return new float[] {x, y};
++    }
++
++    private float scaleY(Context context, int dy) {
++        if (LumoEmbedCapture.frameHeight() > 0) {
++            return (float) dy * displayHeight(context) / LumoEmbedCapture.frameHeight();
++        }
++        return dy;
++    }
++
++    private int displayWidth(Context context) {
++        return context.getResources().getDisplayMetrics().widthPixels;
++    }
++
++    private int displayHeight(Context context) {
++        return context.getResources().getDisplayMetrics().heightPixels;
++    }
++
++    private void gesture(
++            LumoEmbedAccessibilityService service,
++            LumoEmbed.SessionWriter writer,
++            float[] from,
++            @Nullable float[] to,
++            int durationMs) {
++        Path path = new Path();
++        path.moveTo(from[0], from[1]);
++        if (to != null) {
++            path.lineTo(to[0], to[1]);
++        } else {
++            // A zero-length stroke is a tap/long-press at the point.
++            path.lineTo(from[0] + 1, from[1] + 1);
++        }
++        GestureDescription gesture =
++                new GestureDescription.Builder()
++                        .addStroke(
++                                new GestureDescription.StrokeDescription(
++                                        path, 0, durationMs))
++                        .build();
++        boolean dispatched =
++                service.dispatchGesture(
++                        gesture,
++                        new AccessibilityService.GestureResultCallback() {
++                            @Override
++                            public void onCompleted(GestureDescription description) {
++                                writer.sendLine("input_ok");
++                            }
++
++                            @Override
++                            public void onCancelled(GestureDescription description) {
++                                writer.sendLine("error gesture_cancelled");
++                            }
++                        },
++                        null);
++        if (!dispatched) writer.sendLine("error gesture_rejected");
++    }
++
++    private void global(
++            LumoEmbedAccessibilityService service,
++            LumoEmbed.SessionWriter writer,
++            int action) {
++        writer.sendLine(service.performGlobalAction(action) ? "input_ok" : "error global_failed");
++    }
++
++    private void setText(
++            LumoEmbedAccessibilityService service,
++            LumoEmbed.SessionWriter writer,
++            String base64) {
++        byte[] decoded;
++        try {
++            decoded = Base64.decode(base64, Base64.NO_WRAP);
++        } catch (IllegalArgumentException e) {
++            writer.sendLine("error bad_text");
++            return;
++        }
++        if (decoded.length > MAX_TEXT_BYTES) {
++            writer.sendLine("error text_too_long");
++            return;
++        }
++        String text = new String(decoded, StandardCharsets.UTF_8);
++        AccessibilityNodeInfo root = service.getRootInActiveWindow();
++        AccessibilityNodeInfo focused =
++                root != null ? root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) : null;
++        if (focused == null || !focused.isEditable()) {
++            writer.sendLine("error no_focused_input");
++            return;
++        }
++        Bundle arguments = new Bundle();
++        arguments.putCharSequence(
++                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
++        boolean done = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
++        writer.sendLine(done ? "input_ok" : "error set_text_failed");
++    }
++
++    private void navigate(Context context, LumoEmbed.SessionWriter writer, String url) {
++        Uri uri = Uri.parse(url.trim());
++        String scheme = uri.getScheme();
++        // Desktop rule (security plan A6b): http/https only, so a host
++        // cannot drive the browser to privileged internal pages.
++        if (!"http".equals(scheme) && !"https".equals(scheme)) {
++            writer.sendLine("error bad_navigate");
++            return;
++        }
++        Intent intent =
++                new Intent(Intent.ACTION_VIEW, uri)
++                        .setPackage(context.getPackageName())
++                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        try {
++            context.startActivity(intent);
++            writer.sendLine("input_ok");
++        } catch (Exception e) {
++            writer.sendLine("error navigate_failed");
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index f7ce706..e201fcf 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -449,6 +449,27 @@ CHAR_LIMIT guidelines:
+       <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_ERROR" desc="Lumo Android settings string.">
+         Could not store the signing key securely. It was not saved.
+       </message>
++      <message name="IDS_LUMO_EMBED_INPUT_ENABLE" desc="Lumo Android settings string.">
++        Allow input requests
++      </message>
++      <message name="IDS_LUMO_EMBED_INPUT_MESSAGE" desc="Lumo Android settings string.">
++        Input is off unless this switch is on and you also enable the Lumo Embed accessibility service in Android settings. Only then can the allowed app tap, swipe, go back/home, set text in the focused field, and open http/https links in Lumo. Turning either switch off stops input immediately. On some Android versions you may first need to allow restricted settings for Lumo in App info.
++      </message>
++      <message name="IDS_LUMO_EMBED_INPUT_OPEN_ACCESSIBILITY" desc="Lumo Android settings string.">
++        Open accessibility settings
++      </message>
++      <message name="IDS_LUMO_EMBED_INPUT_ACCESSIBILITY_ON" desc="Lumo Android settings string.">
++        Accessibility service: on.
++      </message>
++      <message name="IDS_LUMO_EMBED_INPUT_ACCESSIBILITY_OFF" desc="Lumo Android settings string.">
++        Accessibility service: off. Input commands will be rejected.
++      </message>
++      <message name="IDS_LUMO_EMBED_ACCESSIBILITY_LABEL" desc="Lumo Android settings string.">
++        Lumo Embed input
++      </message>
++      <message name="IDS_LUMO_EMBED_ACCESSIBILITY_DESCRIPTION" desc="Lumo Android settings string.">
++        Lets the one app you allowed in Lumo Embed settings send taps, swipes, back/home, and text input, only while the Embed link and its input switch are on. It does not observe or record screen content.
++      </message>
+       <message name="IDS_LUMO_EMBED_CAPTURE_ENABLE" desc="Lumo Android settings string.">
+         Allow screen capture requests
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+index a0ae730..48010bd 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -2321,4 +2321,11 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="6427660731127905448">このスイッチがオンでないとキャプチャはできません。オンでも、キャプチャのたびに通知をタップして、システムの画面キャプチャ確認ダイアログで承認が必要です。Androidではブラウザのウィンドウだけでなく画面全体が対象になります。画像の送信先は、この端末内の許可したアプリだけです。Lumoの通知がオフだとキャプチャは開始できません。</translation>
+ <translation id="14961623848452016078">画面キャプチャの要求があります</translation>
+ <translation id="9679692100918124169">許可したEmbed連携アプリが画面キャプチャを要求しています。タップするとシステムの同意ダイアログを確認できます。</translation>
++<translation id="14469366232363763105">入力操作の要求を許可する</translation>
++<translation id="230994088370214364">このスイッチがオンで、さらにAndroidの設定でLumo Embedアクセシビリティサービスを有効にしないと、入力操作はできません。両方が有効なときだけ、許可したアプリがタップ・スワイプ・戻る／ホーム・フォーカス中の入力欄へのテキスト設定・Lumoでのhttp/httpsリンク表示を行えます。どちらかをオフにすると、入力はすぐに止まります。Androidのバージョンによっては、先にアプリ情報でLumoの「制限付き設定を許可」が必要な場合があります。</translation>
++<translation id="12913073888788980767">アクセシビリティ設定を開く</translation>
++<translation id="7294341723762843642">アクセシビリティサービス: オンです。</translation>
++<translation id="12274959166693640916">アクセシビリティサービス: オフです。入力コマンドは拒否されます。</translation>
++<translation id="6140871356556287950">Lumo Embed入力</translation>
++<translation id="5859131944014306973">LumoのEmbed連携設定で許可した1つのアプリが、Embed連携と入力スイッチがオンの間だけ、タップ・スワイプ・戻る／ホーム・テキスト入力を送れるようにします。画面の内容を観察・記録することはありません。</translation>
+ </translationbundle>
+\ No newline at end of file
