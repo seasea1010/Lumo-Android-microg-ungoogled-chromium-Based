@@ -1,0 +1,93 @@
+subject: Show close button on hovered tab (Android port of desktop 0041)
+
+A hovered inactive tab in the tab strip shows its close button
+even when the tab is too narrow for one, and hides it again when
+the hover ends, mirroring desktop. On by default with a settings
+switch; pinned tabs are excluded.
+---
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 9ac8d13..ae83f87 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -161,5 +161,11 @@ found in the LICENSE file.
+         android:title="@string/lumo_double_tap_close_title"
+         android:summary="@string/lumo_double_tap_close_summary"
+         android:persistent="false"/>
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_hover_close"
++        android:order="36"
++        android:title="@string/lumo_hover_close_title"
++        android:summary="@string/lumo_hover_close_summary"
++        android:persistent="false"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+index 9851812..61f9283 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+@@ -3147,6 +3147,9 @@ public class StripLayoutHelper
+         }
+         mTabDelegate.setIsTabHovered(mLastHoveredTab, false);
+         mLastHoveredTab = null;
++        // Lumo (desktop patch 0041): the hover ended, so recompute close
++        // button visibility; a hover-shown close button hides again.
++        updateCloseButtons();
+         // Hide hover card view.
+         mStripTabEventHandler.removeMessages(MESSAGE_HOVER_CARD);
+         // Hover card view can be null if hover event was processed before view inflation completes.
+@@ -3175,6 +3178,14 @@ public class StripLayoutHelper
+ 
+         mLastHoveredTab = hoveredTab;
+         mTabDelegate.setIsTabHovered(hoveredTab, true);
++        // Lumo (desktop patch 0041): a hovered inactive tab shows its close
++        // button even when the tab is too narrow for one, so it can be
++        // closed directly from the hover. On by default.
++        if (!hoveredTab.getIsPinned()
++                && org.chromium.chrome.browser.lumo.LumoFeaturePrefs
++                        .hoverCloseEnabled(mContext)) {
++            hoveredTab.setCanShowCloseButton(true, false);
++        }
+ 
+         // Show the tab hover card.
+         // Just in case, cancel the previous delayed hover card event.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index 11683d2..c5f1bd5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -129,6 +129,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+     public static final String PREF_LUMO_EXTENSION_NOTIFY = "lumo_extension_notify";
+     public static final String PREF_LUMO_RESTORE_TAB_BUTTON = "lumo_restore_tab_button";
+     public static final String PREF_LUMO_DOUBLE_TAP_CLOSE = "lumo_double_tap_close";
++    public static final String PREF_LUMO_HOVER_CLOSE = "lumo_hover_close";
+     // Profile pref behind the switch above (Android port of Lumo desktop patch 0063, same pref
+     // name as desktop; registered in native RegisterProfilePrefs, default on).
+     private static final String LUMO_EXTENSION_NOTIFY_PREF = "lumo.extension_notify.enabled";
+@@ -538,6 +539,10 @@ public class MainSettings extends ChromeBaseSettingsFragment
+                 PREF_LUMO_DOUBLE_TAP_CLOSE,
+                 org.chromium.chrome.browser.lumo.LumoFeaturePrefs.KEY_DOUBLE_TAP_CLOSE,
+                 false);
++        wireLumoFeatureSwitch(
++                PREF_LUMO_HOVER_CLOSE,
++                org.chromium.chrome.browser.lumo.LumoFeaturePrefs.KEY_HOVER_CLOSE,
++                true);
+ 
+         maybeAddSearchHeaderPreference();
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index c88c016..37122ac 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8966,6 +8966,13 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         タブストリップのタブをダブルタップ／ダブルクリックで閉じます。既定では無効です
+       </message>
+ 
++      <message name="IDS_LUMO_HOVER_CLOSE_TITLE" desc="Label of the hover close-button switch (Android port of desktop patch 0041).">
++        ホバー中のタブに閉じるボタンを表示
++      </message>
++      <message name="IDS_LUMO_HOVER_CLOSE_SUMMARY" desc="Description of the hover close-button switch.">
++        マウスやスタイラスで合わせたタブに、狭い場合でも閉じるボタン（×）を表示します。既定で有効です
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
