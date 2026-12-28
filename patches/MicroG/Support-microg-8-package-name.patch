@@ -1,0 +1,572 @@
+subject: Support Morphe MicroG 8 package name alongside legacy 7.x
+
+Morphe MicroG 8 renamed its package from app.revanced.android.gms to
+app.morphe.android.gms, with the account type, accounts provider
+authority and Folsom key-retrieval action moving to the new prefix.
+Android treats the two as separate apps, so both can be installed side
+by side during migration.
+
+Add MicroGFlavor as the single selection point shared by account
+listing and Folsom key retrieval: the flavor that holds an account
+wins, preferring the new package when both do, so installing 8.x next
+to 7.x does not break sync before the account is copied over, and
+Lumo switches once it has. Account lists are never merged across
+flavors. The token path is redirected post-build by
+microg/apply_microg_smali_patch.sh, whose injected helper implements
+the same rule; keep the two in sync.
+
+Declare both packages in <queries> and both SPOOFED_PACKAGE_*
+metadata prefixes in the manifest, so either installation is visible
+and can issue tokens as com.android.chrome.
+---
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index c68663e..58875bf 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -219,6 +219,7 @@ by a child template that "extends" this file.
+     {% endif %}
+ 
+     <queries>
++      <package android:name="app.morphe.android.gms" />
+       <package android:name="app.revanced.android.gms" />
+     </queries>
+ 
+@@ -1541,6 +1542,10 @@ by a child template that "extends" this file.
+       {% block base_application_definitions %}
+       {% endblock %}
+ 
++      <meta-data android:name="app.morphe.android.gms.SPOOFED_PACKAGE_NAME"
++          android:value="com.android.chrome" />
++      <meta-data android:name="app.morphe.android.gms.SPOOFED_PACKAGE_SIGNATURE"
++          android:value="38918a453d07199354f8b19af05ec6562ced5788" />
+       <meta-data android:name="app.revanced.android.gms.SPOOFED_PACKAGE_NAME"
+           android:value="com.android.chrome" />
+       <meta-data android:name="app.revanced.android.gms.SPOOFED_PACKAGE_SIGNATURE"
+diff --git a/components/signin/public/android/BUILD.gn b/components/signin/public/android/BUILD.gn
+index 047fe37..b416ebe 100644
+--- a/components/signin/public/android/BUILD.gn
++++ b/components/signin/public/android/BUILD.gn
+@@ -45,6 +45,7 @@ android_library("java") {
+     "java/src/org/chromium/components/signin/AuthException.java",
+     "java/src/org/chromium/components/signin/ConnectionRetry.java",
+     "java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java",
++    "java/src/org/chromium/components/signin/MicroGFlavor.java",
+     "java/src/org/chromium/components/signin/NullAccountManagerDelegate.java",
+     "java/src/org/chromium/components/signin/PatternMatcher.java",
+     "java/src/org/chromium/components/signin/PlatformAccount.java",
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
+index 3c901aa..8d2be65 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
+@@ -19,7 +19,6 @@ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+-import android.content.pm.PackageManager;
+ import android.net.Uri;
+ import android.os.Bundle;
+ import android.os.Parcelable;
+@@ -52,14 +51,14 @@ import java.util.concurrent.ConcurrentHashMap;
+ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+     private static final String TAG = "MicroGAccountDelegate";
+     private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
+-    private static final String REVANCED_ACCOUNT_TYPE = "app.revanced";
+-    private static final String REVANCED_GMS_PACKAGE = "app.revanced.android.gms";
+-    private static final String REVANCED_AUTH_AUTHORITY = "app.revanced.android.gms.auth.accounts";
+     private static final String PROVIDER_METHOD_GET_ACCOUNTS = "get_accounts";
+     private static final String PROVIDER_EXTRA_ACCOUNTS = "accounts";
+ 
+     private final AccountManager mAccountManager;
+-    private final String mAccountType;
++    // Which MicroG installation accounts and tokens come from. Re-selected when accounts
++    // change and before listing them, so installing Morphe MicroG 8 (or removing the legacy
++    // 7.x) while Lumo is running is picked up without a restart. See MicroGFlavor.
++    private volatile MicroGFlavor mFlavor;
+     private @Nullable AccountsChangeObserver mObserver;
+ 
+     private static final long ACCOUNT_CHANGE_DEBOUNCE_MS = 2000;
+@@ -96,27 +95,27 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+ 
+     public MicroGAccountManagerDelegate() {
+         mAccountManager = AccountManager.get(ContextUtils.getApplicationContext());
+-        mAccountType = detectAccountType();
+-        Log.i(LTAG, "ctor: accountType=%s (microG pkg %s)", mAccountType,
+-                REVANCED_ACCOUNT_TYPE.equals(mAccountType) ? "FOUND" : "NOT VISIBLE");
++        // Package presence only here: the ctor runs during static initialization and must not
++        // block on a content-provider call. refreshFlavor() makes the full decision, including
++        // which flavor actually holds an account, before accounts are listed.
++        mFlavor = MicroGFlavor.selectInstalledOnly(ContextUtils.getApplicationContext());
++        Log.i(LTAG, "ctor: flavor=%s accountType=%s", mFlavor, mFlavor.accountType);
+     }
+ 
+     private Account toDelegateAccount(Account account) {
+-        if (account == null || mAccountType.equals(account.type)) {
++        if (account == null || mFlavor.accountType.equals(account.type)) {
+             return account;
+         }
+-        return new Account(account.name, mAccountType);
++        return new Account(account.name, mFlavor.accountType);
+     }
+ 
+-    private String detectAccountType() {
+-        try {
+-            ContextUtils.getApplicationContext()
+-                    .getPackageManager()
+-                    .getPackageInfo(REVANCED_GMS_PACKAGE, 0);
+-            return REVANCED_ACCOUNT_TYPE;
+-        } catch (PackageManager.NameNotFoundException e) {
+-            return GOOGLE_ACCOUNT_TYPE;
++    private MicroGFlavor refreshFlavor() {
++        MicroGFlavor flavor = MicroGFlavor.select(ContextUtils.getApplicationContext());
++        if (flavor != mFlavor) {
++            Log.i(LTAG, "flavor changed: %s -> %s", mFlavor, flavor);
++            mFlavor = flavor;
+         }
++        return flavor;
+     }
+ 
+     @Override
+@@ -133,6 +132,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+                             return;
+                         }
+                         mLastAccountChangeTime = now;
++                        mFlavor =
++                                MicroGFlavor.selectInstalledOnly(
++                                        ContextUtils.getApplicationContext());
+                         assumeNonNull(mObserver).onAccountsChanged();
+                     }
+                 };
+@@ -144,8 +146,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+ 
+     @Override
+     public Account[] getAccountsSynchronous() throws AccountManagerDelegateException {
+-        if (REVANCED_ACCOUNT_TYPE.equals(mAccountType)) {
+-            Account[] accounts = getAccountsViaContentProvider();
++        MicroGFlavor flavor = refreshFlavor();
++        if (flavor.isMicroG()) {
++            Account[] accounts = getAccountsViaContentProvider(flavor);
+             Log.i(LTAG, "getAccounts: contentProvider returned %d", accounts.length);
+             if (accounts.length > 0) {
+                 return accounts;
+@@ -153,8 +156,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+         }
+ 
+         try {
+-            Account[] accounts = mAccountManager.getAccountsByType(mAccountType);
+-            Log.i(LTAG, "getAccounts: getAccountsByType(%s) returned %d", mAccountType,
++            Account[] accounts = mAccountManager.getAccountsByType(flavor.accountType);
++            Log.i(LTAG, "getAccounts: getAccountsByType(%s) returned %d", flavor.accountType,
+                     accounts.length);
+             if (accounts.length > 0) {
+                 return accounts;
+@@ -163,8 +166,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+             Log.w(LTAG, "getAccounts: getAccountsByType SecurityException (need GET_ACCOUNTS?)", e);
+         }
+ 
+-        if (REVANCED_ACCOUNT_TYPE.equals(mAccountType)) {
+-            Account[] accounts = getAccountsAllFallback();
++        if (flavor.isMicroG()) {
++            Account[] accounts = getAccountsAllFallback(flavor);
+             Log.i(LTAG, "getAccounts: allAccounts fallback returned %d", accounts.length);
+             if (accounts.length > 0) {
+                 return accounts;
+@@ -175,13 +178,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+         return new Account[] {};
+     }
+ 
+-    private Account[] getAccountsViaContentProvider() {
++    private Account[] getAccountsViaContentProvider(MicroGFlavor flavor) {
+         ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
+-        Uri uri = Uri.parse("content://" + REVANCED_AUTH_AUTHORITY);
++        Uri uri = Uri.parse("content://" + flavor.authAuthority);
+ 
+         for (int retry = 0; retry < CONTENT_PROVIDER_MAX_RETRIES; retry++) {
+             try {
+-                Bundle result = resolver.call(uri, PROVIDER_METHOD_GET_ACCOUNTS, mAccountType, null);
++                Bundle result = resolver.call(uri, PROVIDER_METHOD_GET_ACCOUNTS, flavor.accountType, null);
+                 if (result != null) {
+                     Parcelable[] parcelables = result.getParcelableArray(PROVIDER_EXTRA_ACCOUNTS);
+                     if (parcelables != null && parcelables.length > 0) {
+@@ -218,18 +221,18 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+     }
+ 
+     @SuppressLint("MissingPermission")
+-    private Account[] getAccountsAllFallback() {
++    private Account[] getAccountsAllFallback(MicroGFlavor flavor) {
+         try {
+             Account[] allAccounts = mAccountManager.getAccounts();
+             int count = 0;
+             for (Account a : allAccounts) {
+-                if (mAccountType.equals(a.type)) count++;
++                if (flavor.accountType.equals(a.type)) count++;
+             }
+             if (count > 0) {
+                 Account[] filtered = new Account[count];
+                 int idx = 0;
+                 for (Account a : allAccounts) {
+-                    if (mAccountType.equals(a.type)) {
++                    if (flavor.accountType.equals(a.type)) {
+                         filtered[idx++] = a;
+                     }
+                 }
+@@ -389,7 +392,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+                     }
+                 };
+         mAccountManager.addAccount(
+-                mAccountType, null, null, null, null, accountManagerCallback, null);
++                refreshFlavor().accountType,
++                null,
++                null,
++                null,
++                null,
++                accountManagerCallback,
++                null);
+     }
+ 
+     @SuppressLint("MissingPermission")
+@@ -427,7 +436,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+             return new GaiaId(cachedRealId);
+         }
+ 
+-        if (REVANCED_ACCOUNT_TYPE.equals(mAccountType)) {
++        if (mFlavor.isMicroG()) {
+             String realGaiaId = fetchRealGaiaIdSync(accountEmail);
+             if (realGaiaId != null && !realGaiaId.isEmpty()) {
+                 return new GaiaId(rememberGaiaId(accountEmail, realGaiaId));
+@@ -437,7 +446,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+         }
+ 
+         try {
+-            Account[] accounts = mAccountManager.getAccountsByType(mAccountType);
++            Account[] accounts = mAccountManager.getAccountsByType(flavor.accountType);
+             for (Account account : accounts) {
+                 if (account.name.equals(accountEmail)) {
+                     String gaiaId = mAccountManager.getUserData(account, "gaia_id");
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
+new file mode 100644
+index 0000000..82d8f52
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
+@@ -0,0 +1,166 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import android.accounts.AccountManager;
++import android.content.ContentResolver;
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.net.Uri;
++import android.os.Bundle;
++import android.os.Parcelable;
++
++import org.chromium.base.Log;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Which MicroG installation Lumo talks to.
++ *
++ * <p>Morphe MicroG 8 renamed its package from {@code app.revanced.android.gms} (MicroG RE, 7.x)
++ * to {@code app.morphe.android.gms}, and the account type, the accounts content-provider
++ * authority and the Folsom key-retrieval action all moved to the new prefix with it. Android
++ * treats the two as separate apps, so both can be installed side by side during migration.
++ *
++ * <p>Account listing, token fetching and Folsom key retrieval must all point at the same
++ * instance, so the choice is made here once and shared. The token path cannot call this class
++ * (it is redirected post-build by microg/apply_microg_smali_patch.sh, which injects a smali
++ * helper implementing the same rule); keep the two in sync.
++ *
++ * <p>Selection rule: the flavor that actually holds an account wins, preferring the new package
++ * when both do, so installing 8.x next to 7.x does not break sync before the account has been
++ * copied over, and Lumo switches to 8.x once it has. With no account anywhere, the new package
++ * is preferred as the target for adding one. With neither installed, stock GMS is used.
++ */
++@NullMarked
++public enum MicroGFlavor {
++    MORPHE(
++            "app.morphe",
++            "app.morphe.android.gms",
++            "app.morphe.android.gms.auth.accounts",
++            "app.morphe.android.gms.auth.key.retrieval.service.START"),
++    REVANCED(
++            "app.revanced",
++            "app.revanced.android.gms",
++            "app.revanced.android.gms.auth.accounts",
++            "app.revanced.android.gms.auth.key.retrieval.service.START"),
++    GOOGLE(
++            "com.google",
++            "com.google.android.gms",
++            null,
++            "com.google.android.gms.auth.key.retrieval.service.START");
++
++    private static final String TAG = "MicroGFlavor";
++    private static final String PROVIDER_METHOD_GET_ACCOUNTS = "get_accounts";
++    private static final String PROVIDER_EXTRA_ACCOUNTS = "accounts";
++
++    public final String accountType;
++    public final String packageName;
++    public final @Nullable String authAuthority;
++    public final String keyRetrievalAction;
++
++    MicroGFlavor(
++            String accountType,
++            String packageName,
++            @Nullable String authAuthority,
++            String keyRetrievalAction) {
++        this.accountType = accountType;
++        this.packageName = packageName;
++        this.authAuthority = authAuthority;
++        this.keyRetrievalAction = keyRetrievalAction;
++    }
++
++    public boolean isMicroG() {
++        return this != GOOGLE;
++    }
++
++    /** Whether this flavor's package is installed and enabled. */
++    public boolean isInstalled(Context context) {
++        try {
++            return context.getPackageManager()
++                    .getPackageInfo(packageName, 0)
++                    .applicationInfo
++                    .enabled;
++        } catch (PackageManager.NameNotFoundException e) {
++            return false;
++        }
++    }
++
++    /**
++     * Whether this flavor holds at least one account. AccountManager is checked first because it
++     * does not start the MicroG process; the content provider is the fallback for when account
++     * visibility hides them, which is why the delegate lists accounts through it. Note that
++     * calling the new flavor's provider may itself trigger MicroG 8's first-use account copy
++     * from the legacy installation; that only moves migration forward.
++     */
++    public boolean hasAccounts(Context context) {
++        try {
++            if (AccountManager.get(context).getAccountsByType(accountType).length > 0) {
++                return true;
++            }
++        } catch (SecurityException e) {
++            Log.w(TAG, "hasAccounts(%s): AccountManager SecurityException", accountType, e);
++        }
++        if (authAuthority == null) {
++            return false;
++        }
++        try {
++            ContentResolver resolver = context.getContentResolver();
++            Bundle result =
++                    resolver.call(
++                            Uri.parse("content://" + authAuthority),
++                            PROVIDER_METHOD_GET_ACCOUNTS,
++                            accountType,
++                            null);
++            if (result != null) {
++                Parcelable[] accounts = result.getParcelableArray(PROVIDER_EXTRA_ACCOUNTS);
++                return accounts != null && accounts.length > 0;
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "hasAccounts(%s): provider call threw", accountType, e);
++        }
++        return false;
++    }
++
++    /** The flavor to use, following the rule in the class comment. */
++    public static MicroGFlavor select(Context context) {
++        boolean morpheInstalled = MORPHE.isInstalled(context);
++        boolean revancedInstalled = REVANCED.isInstalled(context);
++        MicroGFlavor selected;
++        if (morpheInstalled && MORPHE.hasAccounts(context)) {
++            selected = MORPHE;
++        } else if (revancedInstalled && REVANCED.hasAccounts(context)) {
++            selected = REVANCED;
++        } else if (morpheInstalled) {
++            selected = MORPHE;
++        } else if (revancedInstalled) {
++            selected = REVANCED;
++        } else {
++            selected = GOOGLE;
++        }
++        Log.i(
++                TAG,
++                "select: %s (morphe installed=%s, revanced installed=%s)",
++                selected,
++                morpheInstalled,
++                revancedInstalled);
++        return selected;
++    }
++
++    /**
++     * Package-presence-only selection, for callers that must not block on a content-provider
++     * call (for example during static initialization). Callers re-run {@link #select} before
++     * actually listing accounts.
++     */
++    public static MicroGFlavor selectInstalledOnly(Context context) {
++        if (MORPHE.isInstalled(context)) {
++            return MORPHE;
++        }
++        if (REVANCED.isInstalled(context)) {
++            return REVANCED;
++        }
++        return GOOGLE;
++    }
++}
+diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+index fee1195..32ede91 100644
+--- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
++++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+@@ -32,6 +32,7 @@ import org.chromium.components.trusted_vault.gms.IGmsServiceBroker;
+ 
+ import org.chromium.base.ContextUtils;
+ import org.chromium.base.Promise;
++import org.chromium.components.signin.MicroGFlavor;
+ 
+ import java.util.ArrayList;
+ import java.util.Collections;
+@@ -50,11 +51,12 @@ import java.util.Set;
+  * IGmsServiceBroker#getService}) with service id 172 and a {@code SECURITY_DOMAIN} extra of
+  * {@code "chromesync"} in the request. Without that extra the service refuses the handshake.
+  *
+- * <p>Morphe MicroG RE registers the same service under an action namespaced with its own
+- * package name instead of the standard GMS action (verified against the RE 7.4.0 manifest:
+- * the service class is present and exported, but the standard action appears nowhere in it),
+- * so the standard action never resolves there and several bind variants are tried in order;
+- * see {@link #buildBindAttempts()}.
++ * <p>MicroG registers the same service under an action namespaced with its own package name
++ * instead of the standard GMS action (verified against the RE 7.4.0 and Morphe MicroG 8.0.1
++ * manifests: the service class is present and exported, but the standard action appears
++ * nowhere in either), so the standard action never resolves there and several bind variants
++ * are tried in order, for the MicroG flavor {@link MicroGFlavor} selects first and then for
++ * the other one; see {@link #buildBindAttempts(MicroGFlavor)}.
+  *
+  * <p>All state is confined to the main thread. Binder callbacks are posted to the main thread
+  * before touching any state, and every operation completes its {@link Promise} on the main
+@@ -76,14 +78,8 @@ final class FolsomClient {
+ 
+     private static final String ACTION_KEY_RETRIEVAL =
+             "com.google.android.gms.auth.key.retrieval.service.START";
+-    // Morphe MicroG RE registers the key retrieval service under this renamed action
+-    // (its own package prefix) instead of the standard GMS action above.
+-    private static final String ACTION_KEY_RETRIEVAL_RE =
+-            "app.revanced.android.gms.auth.key.retrieval.service.START";
+     private static final String CLASS_KEY_RETRIEVAL_SERVICE =
+             "org.microg.gms.auth.folsom.KeyRetrievalService";
+-    private static final String PACKAGE_MORPHE_MICROG = "app.revanced.android.gms";
+-    private static final String PACKAGE_MICROG = "com.google.android.gms";
+ 
+     private static final int SERVICE_ID_FOLSOM = 172;
+     private static final String EXTRA_SECURITY_DOMAIN = "SECURITY_DOMAIN";
+@@ -113,7 +109,9 @@ final class FolsomClient {
+     private boolean mConnecting;
+     private int mConnectGeneration;
+     private final List<ConnectionWaiter> mConnectionWaiters = new ArrayList<>();
+-    private final List<BindAttempt> mBindAttempts = buildBindAttempts();
++    // Rebuilt at the start of each connection sequence, so installing Morphe MicroG 8 (or
++    // removing the legacy 7.x) while Lumo is running is picked up without a restart.
++    private List<BindAttempt> mBindAttempts = new ArrayList<>();
+     private final Set<String> mProbedPackages = new HashSet<>();
+     private final Map<String, PendingOp<List<byte[]>>> mFetchInFlight = new HashMap<>();
+     // Classification of the most recent connection-sequence failure, used to explain a
+@@ -149,36 +147,61 @@ final class FolsomClient {
+     }
+ 
+     /**
+-     * The bind variants to try, in order. Morphe MicroG RE comes first: its renamed action,
+-     * then the standard action, then an explicit component bind (the service is exported, so
+-     * naming the class directly reaches it regardless of intent filters). The stock GMS
+-     * package name keeps the standard action only.
++     * The bind variants to try, in order. The selected MicroG flavor comes first (its renamed
++     * action, then the standard action, then an explicit component bind; the service is
++     * exported, so naming the class directly reaches it regardless of intent filters), then
++     * the other MicroG flavor the same way, and finally stock GMS with the standard action
++     * only. Falling through to the other flavor happens on bind/handshake failure only; once
++     * connected, errors are reported as-is rather than retried against the other instance.
+      */
+-    private static List<BindAttempt> buildBindAttempts() {
++    private static List<BindAttempt> buildBindAttempts(MicroGFlavor selected) {
+         List<BindAttempt> attempts = new ArrayList<>();
+-        attempts.add(
+-                new BindAttempt(
+-                        new Intent(ACTION_KEY_RETRIEVAL_RE).setPackage(PACKAGE_MORPHE_MICROG),
+-                        "action " + ACTION_KEY_RETRIEVAL_RE + " in " + PACKAGE_MORPHE_MICROG));
+-        attempts.add(
+-                new BindAttempt(
+-                        new Intent(ACTION_KEY_RETRIEVAL).setPackage(PACKAGE_MORPHE_MICROG),
+-                        "action " + ACTION_KEY_RETRIEVAL + " in " + PACKAGE_MORPHE_MICROG));
+-        attempts.add(
+-                new BindAttempt(
+-                        new Intent()
+-                                .setComponent(
+-                                        new ComponentName(
+-                                                PACKAGE_MORPHE_MICROG,
+-                                                CLASS_KEY_RETRIEVAL_SERVICE)),
+-                        "component "
+-                                + PACKAGE_MORPHE_MICROG
+-                                + "/"
+-                                + CLASS_KEY_RETRIEVAL_SERVICE));
+-        attempts.add(
+-                new BindAttempt(
+-                        new Intent(ACTION_KEY_RETRIEVAL).setPackage(PACKAGE_MICROG),
+-                        "action " + ACTION_KEY_RETRIEVAL + " in " + PACKAGE_MICROG));
++        MicroGFlavor[] order =
++                selected == MicroGFlavor.REVANCED
++                        ? new MicroGFlavor[] {
++                            MicroGFlavor.REVANCED, MicroGFlavor.MORPHE, MicroGFlavor.GOOGLE
++                        }
++                        : new MicroGFlavor[] {
++                            MicroGFlavor.MORPHE, MicroGFlavor.REVANCED, MicroGFlavor.GOOGLE
++                        };
++        for (MicroGFlavor flavor : order) {
++            if (flavor.isMicroG()) {
++                attempts.add(
++                        new BindAttempt(
++                                new Intent(flavor.keyRetrievalAction)
++                                        .setPackage(flavor.packageName),
++                                "action "
++                                        + flavor.keyRetrievalAction
++                                        + " in "
++                                        + flavor.packageName));
++                attempts.add(
++                        new BindAttempt(
++                                new Intent(ACTION_KEY_RETRIEVAL).setPackage(flavor.packageName),
++                                "action "
++                                        + ACTION_KEY_RETRIEVAL
++                                        + " in "
++                                        + flavor.packageName));
++                attempts.add(
++                        new BindAttempt(
++                                new Intent()
++                                        .setComponent(
++                                                new ComponentName(
++                                                        flavor.packageName,
++                                                        CLASS_KEY_RETRIEVAL_SERVICE)),
++                                "component "
++                                        + flavor.packageName
++                                        + "/"
++                                        + CLASS_KEY_RETRIEVAL_SERVICE));
++            } else {
++                attempts.add(
++                        new BindAttempt(
++                                new Intent(ACTION_KEY_RETRIEVAL).setPackage(flavor.packageName),
++                                "action "
++                                        + ACTION_KEY_RETRIEVAL
++                                        + " in "
++                                        + flavor.packageName));
++            }
++        }
+         return attempts;
+     }
+ 
+@@ -600,6 +623,9 @@ final class FolsomClient {
+         mConnectionWaiters.add(waiter);
+         if (mConnecting) return;
+         mConnecting = true;
++        mBindAttempts =
++                buildBindAttempts(
++                        MicroGFlavor.select(ContextUtils.getApplicationContext()));
+         mProbedPackages.clear();
+         mLastConnectFailureKind = null;
+         mLastConnectFailureDetail = null;

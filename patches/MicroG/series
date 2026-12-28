@@ -5,3 +5,4 @@ Fix-native-account-consistency-for-microG.patch
 Add-package-signature-spoofing-to-manifest.patch
 Add-native-image-decoder-for-profile-icons.patch
 Change-package-name-to-microg.patch
+Support-microg-8-package-name.patch

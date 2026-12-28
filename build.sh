@@ -382,8 +382,11 @@ done < patches/MicroG/series
 
 [ -f src/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java ] \
   || { echo "FATAL: microG delegate missing"; exit 1; }
-grep -q "app.revanced" src/chrome/android/java/AndroidManifest.xml \
-  || { echo "FATAL: manifest spoofing missing"; exit 1; }
+grep -q "app.revanced.android.gms" src/chrome/android/java/AndroidManifest.xml \
+  && grep -q "app.morphe.android.gms" src/chrome/android/java/AndroidManifest.xml \
+  || { echo "FATAL: manifest spoofing missing (need legacy and Morphe MicroG 8 names)"; exit 1; }
+[ -f src/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java ] \
+  || { echo "FATAL: MicroGFlavor missing"; exit 1; }
 grep -q "is_signin_allowed = pref_service_->GetBoolean" \
   src/components/signin/internal/identity_manager/primary_account_mutator_impl.cc \
   || { echo "FATAL: signin gate hardcoded false"; exit 1; }
