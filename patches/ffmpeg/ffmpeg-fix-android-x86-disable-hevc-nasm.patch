@@ -1,0 +1,48 @@
+subject: Thorium2024 Android: fix-ffmpeg-android-x86-disable-hevc-nasm (ffmpeg root)
+
+APPLY ROOT: third_party/ffmpeg (not src). build.sh currently only
+applies patches at src root, so this needs a build.sh step like the
+MicroG/Extensions/Own layers but with cwd=src/third_party/ffmpeg.
+Disables HEVC NASM on Android x86 so the HEVC decoder builds there; no effect on arm64.
+Companion src patch: thorium2024-android-media-defaults.patch.
+Copied verbatim from Thorium other/fix-ffmpeg-android-x86-disable-hevc-nasm.patch (159 series).
+---
+diff --git a/ffmpeg_generated.gni b/ffmpeg_generated.gni
+index 25de40fef8..5a68108f5d 100644
+--- a/ffmpeg_generated.gni
++++ b/ffmpeg_generated.gni
+@@ -380,19 +380,21 @@ if ((current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
+     "libavcodec/x86/ac3dsp_init.c",
+   ]
+ 
+-  ffmpeg_asm_sources += [
+-    "libavcodec/x86/bswapdsp.asm",
+-    "libavcodec/x86/hevc/add_res.asm",
+-    "libavcodec/x86/hevc/deblock.asm",
+-    "libavcodec/x86/hevc/dequant.asm",
+-    "libavcodec/x86/hevc/idct.asm",
+-    "libavcodec/x86/hevc/mc.asm",
+-    "libavcodec/x86/hevc/sao.asm",
+-    "libavcodec/x86/hevc/sao_10bit.asm",
+-    "libavcodec/x86/h26x/h2656_inter.asm",
+-    "libavcodec/x86/ac3dsp.asm",
+-    "libavcodec/x86/ac3dsp_downmix.asm",
+-  ]
++  if (!(is_android && current_cpu == "x86")) {
++    ffmpeg_asm_sources += [
++      "libavcodec/x86/bswapdsp.asm",
++      "libavcodec/x86/hevc/add_res.asm",
++      "libavcodec/x86/hevc/deblock.asm",
++      "libavcodec/x86/hevc/dequant.asm",
++      "libavcodec/x86/hevc/idct.asm",
++      "libavcodec/x86/hevc/mc.asm",
++      "libavcodec/x86/hevc/sao.asm",
++      "libavcodec/x86/hevc/sao_10bit.asm",
++      "libavcodec/x86/h26x/h2656_inter.asm",
++      "libavcodec/x86/ac3dsp.asm",
++      "libavcodec/x86/ac3dsp_downmix.asm",
++    ]
++  }
+ 
+   ffmpeg_c_sources += [
+     "libavcodec/x86/autorename_libavcodec_x86_aacpsdsp_init.c",
