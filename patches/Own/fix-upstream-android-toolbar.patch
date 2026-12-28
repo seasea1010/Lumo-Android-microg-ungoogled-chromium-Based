@@ -1,0 +1,106 @@
+subject: Fix upstream Android narrow-window layout bugs (2026-12-29 audit)
+
+Clamp negative widths/heights in NTP search box, omnibox dropdown and
+phone toolbar location bar in narrow split-screen/freeform windows, guard
+tab thumbnail aspect ratio against non-positive content size, and notify
+observers when the optional new-tab button visibility flips on fold.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPageCoordinator.java b/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPageCoordinator.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPageCoordinator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPageCoordinator.java
+@@ -1817,14 +1817,16 @@
+             mLogoCoordinator.setLayoutWidth(width);
+         }
+ 
+-        int searchBoxWidth = Math.min(width - mSearchBoxTwoSideMargin, mSearchBoxMaxWidth);
++        int searchBoxWidth =
++                Math.max(0, Math.min(width - mSearchBoxTwoSideMargin, mSearchBoxMaxWidth));
+ 
+         // Search Box always receives a capped layout width to maintain central focus.
+         if (mNtpSearchBox != null) {
+             mNtpSearchBox.setLayoutWidth(searchBoxWidth);
+         }
+ 
+-        int mvtWidth = mIsLff ? (width - getLateralMarginToMatchFeeds() * 2) : searchBoxWidth;
++        int mvtWidth =
++                mIsLff ? Math.max(0, width - getLateralMarginToMatchFeeds() * 2) : searchBoxWidth;
+         if (mIsBesideMvtModuleEnabled) {
+             mModel.set(
+                     NewTabPageLayoutProperties.COMPOSEPLATE_AND_MVT_CONTAINER_WIDTH_PX, mvtWidth);
+diff --git a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabCardThemeUtil.java b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabCardThemeUtil.java
+--- a/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabCardThemeUtil.java
++++ b/chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabCardThemeUtil.java
+@@ -266,11 +266,19 @@
+             DimensionCompat dimensionCompat = getDimensionCompat(context);
+             float windowWidthDp = getWindowWidthDp(dimensionCompat, context);
+             float windowHeightDp = getWindowHeightExcludingSystemBarsDp(dimensionCompat, context);
+-            // This should match the aspect ratio of a Tab's content area.
+-            return (windowWidthDp - verticalAutomotiveToolbarWidthDp)
+-                    / (windowHeightDp
++            float contentWidthDp = windowWidthDp - verticalAutomotiveToolbarWidthDp;
++            float contentHeightDp =
++                    windowHeightDp
+                             - browserControlsHeightDp
+-                            - horizontalAutomotiveToolbarHeightDp);
++                            - horizontalAutomotiveToolbarHeightDp;
++            // A short landscape split-screen/freeform window can leave no (or
++            // negative) content height; a non-positive aspect ratio would
++            // turn into a zero/negative thumbnail bitmap height downstream.
++            if (contentWidthDp <= 0 || contentHeightDp <= 0) {
++                return PORTRAIT_THUMBNAIL_ASPECT_RATIO;
++            }
++            // This should match the aspect ratio of a Tab's content area.
++            return contentWidthDp / contentHeightDp;
+         }
+         // This is an experimentally determined value.
+         return PORTRAIT_THUMBNAIL_ASPECT_RATIO;
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
+@@ -467,6 +467,13 @@
+             height = Math.min(windowSpace, contentSpace) - top;
+         }
+ 
++        // In a short split-screen/freeform window with the keyboard up, the
++        // space left for the dropdown can go negative. MeasureSpec masks the
++        // size to 30 bits, so a negative size would become a huge positive
++        // one in OmniboxSuggestionsContainer; clamp to zero instead.
++        width = Math.max(0, width);
++        height = Math.max(0, height);
++
+         // TODO(pnoland@, https://crbug.com/40257117): avoid pushing changes that are identical to
+         // the previous alignment value.
+         int paddingTop = controlsPosition == ControlsPosition.BOTTOM ? mTopPaddingForEdgeToEdge : 0;
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/adaptive/OptionalNewTabButtonController.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/adaptive/OptionalNewTabButtonController.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/adaptive/OptionalNewTabButtonController.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/adaptive/OptionalNewTabButtonController.java
+@@ -156,7 +156,14 @@
+         boolean isTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext);
+         mIsTablet = isTablet;
+ 
+-        mButtonData.setCanShow(shouldShowButton(mActiveTabSupplier.get()));
++        boolean canShow = shouldShowButton(mActiveTabSupplier.get());
++        if (canShow != mButtonData.canShow()) {
++            mButtonData.setCanShow(canShow);
++            // Without this, observers keep showing/hiding the button based on
++            // the pre-fold/unfold (or external display) state until the next
++            // tab or navigation change.
++            notifyObservers(true);
++        }
+     }
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -757,7 +757,9 @@
+ 
+         mUnfocusedLocationBarLayoutLeft = leftViewBounds;
+         mUnfocusedLocationBarLayoutRight = rightViewBounds;
+-        int unfocusedLocationBarLayoutWidth = rightViewBounds - leftViewBounds;
++        // In a narrow split-screen/freeform window the buttons can take the
++        // whole toolbar width; never hand the location bar a negative width.
++        int unfocusedLocationBarLayoutWidth = Math.max(0, rightViewBounds - leftViewBounds);
+         if (mUnfocusedLocationBarLayoutWidth != unfocusedLocationBarLayoutWidth) {
+             mUnfocusedLocationBarLayoutWidth = unfocusedLocationBarLayoutWidth;
+             mLocationBar.setUnfocusedWidth(mUnfocusedLocationBarLayoutWidth);
