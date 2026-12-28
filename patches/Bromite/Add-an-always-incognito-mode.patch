@@ -36,7 +36,7 @@ Enable incognito custom tabs and fix crashes for incognito/custom tab intents (c
        android:title="@string/security_section_title" />
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/AlwaysIncognitoLinkInterceptor.java
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,78 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -100,7 +100,10 @@ Enable incognito custom tabs and fix crashes for incognito/custom tab intents (c
 +            return;
 +        }
 +
-+        ((ChromeTabbedActivity) tab.getWindowAndroid().getActivity().get())
++        org.chromium.ui.base.WindowAndroid window = tab.getWindowAndroid();
++        android.app.Activity activity = window == null ? null : window.getActivity().get();
++        if (!(activity instanceof ChromeTabbedActivity)) return;
++        ((ChromeTabbedActivity) activity)
 +                .getTabCreator(true)
 +                .createNewTab(new LoadUrlParams(spec), TabLaunchType.FROM_LINK, tab);
 +
