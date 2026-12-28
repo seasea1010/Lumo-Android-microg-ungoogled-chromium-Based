@@ -1,0 +1,360 @@
+subject: Add lumo:// URL scheme alias (desktop 0023/0030 port)
+
+Complete Android port of desktop patch 0023 (lumo:// alias for every
+internal page, canonical chrome:// underneath) and desktop patch 0030
+(internal pages display as lumo://), including the lumo://ver alias
+for the version page from desktop 0023.
+
+Native: kLumoUIScheme registered as a standard scheme exactly like
+desktop, url_fixer canonicalizes typed lumo:// input to chrome://
+(and lumo://ver to chrome://version) and treats the schemes as
+equivalent, and the desktop parity guards are included (history
+exclusion, handled-protocol list, incognito host rules, extension
+kill-URL hosts).
+
+Android: UrlConstants.LUMO_SCHEME plus UrlUtilities canonicalization
+and internal/chrome-scheme classification, the omnibox displays
+chrome:// pages as lumo:// (display and editing text; submitting
+canonicalizes back through url_fixer), renderer navigations to
+lumo:// are canonicalized in InterceptNavigationDelegateImpl only
+when the initiator is not a web page (browser-initiated, no
+initiator, or an internal page), so web content cannot use the alias
+to reach internal pages that chrome:// would be blocked from, and
+the manifest accepts VIEW intents for the lumo scheme so links from
+other apps open the alias the same way typed input does.
+---
+diff --git a/content/public/common/url_constants.h b/content/public/common/url_constants.h
+--- a/content/public/common/url_constants.h
++++ b/content/public/common/url_constants.h
+@@ -19,6 +19,10 @@
+ inline constexpr char kChromeDevToolsScheme[] = "devtools";
+ inline constexpr char kChromeErrorScheme[] = "chrome-error";
+ inline constexpr char kChromeUIScheme[] = "chrome";  // Used for WebUIs.
++// User-facing Lumo alias for `kChromeUIScheme` (Lumo patch 0023 port).
++// Registered as a standard scheme and canonicalized to `chrome://`
++// before WebUI loading; internal pages display as `lumo://`.
++inline constexpr char kLumoUIScheme[] = "lumo";
+ inline constexpr char kChromeNativeScheme[] = "chrome-native";
+ inline constexpr char kChromeUIUntrustedScheme[] = "chrome-untrusted";
+ inline constexpr char kViewSourceScheme[] = "view-source";
+diff --git a/content/common/url_schemes.cc b/content/common/url_schemes.cc
+--- a/content/common/url_schemes.cc
++++ b/content/common/url_schemes.cc
+@@ -61,6 +61,7 @@
+ 
+   url::AddStandardScheme(kChromeDevToolsScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeUIScheme, url::SCHEME_WITH_HOST);
++  url::AddStandardScheme(kLumoUIScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeUIUntrustedScheme, url::SCHEME_WITH_HOST);
+   url::AddStandardScheme(kChromeErrorScheme, url::SCHEME_WITH_HOST);
+   for (auto& scheme : schemes.standard_schemes)
+diff --git a/components/url_formatter/url_fixer.cc b/components/url_formatter/url_fixer.cc
+--- a/components/url_formatter/url_fixer.cc
++++ b/components/url_formatter/url_fixer.cc
+@@ -39,6 +39,7 @@
+ 
+ // Hardcode these constants to avoid dependences on //chrome and //content.
+ const char kChromeUIScheme[] = "chrome";
++const char kLumoUIScheme[] = "lumo";
+ const char kDevToolsScheme[] = "devtools";
+ const char kChromeUIDefaultHost[] = "version";
+ const char kViewSourceScheme[] = "view-source";
+@@ -446,7 +447,8 @@
+       (*text)[semicolon] = ':';
+       if (GetValidScheme(*text, &parts->scheme, &scheme) &&
+           (url::IsStandard(scheme) || scheme == url::kAboutScheme ||
+-           scheme == kChromeUIScheme || scheme == url::kFileScheme)) {
++           scheme == kChromeUIScheme || scheme == kLumoUIScheme ||
++           scheme == url::kFileScheme)) {
+         found_scheme = true;
+       } else {
+         (*text)[semicolon] = ';';
+@@ -459,10 +461,11 @@
+     }
+   }
+ 
+-  // Proceed with about, chrome, and devtools schemes,
++  // Proceed with about, chrome, lumo, and devtools schemes,
+   // but not file or nonstandard schemes.
+   if ((scheme != url::kAboutScheme) && (scheme != kChromeUIScheme) &&
+-      (scheme != kDevToolsScheme) && !url::IsStandard(scheme)) {
++      (scheme != kLumoUIScheme) && (scheme != kDevToolsScheme) &&
++      !url::IsStandard(scheme)) {
+     return scheme;
+   }
+ 
+@@ -614,12 +617,16 @@
+   }
+ 
+   // For some schemes whose layouts we understand, we rebuild the URL.
+-  bool chrome_url =
+-      (scheme == url::kAboutScheme) || (scheme == kChromeUIScheme);
++  bool chrome_url = (scheme == url::kAboutScheme) ||
++                    (scheme == kChromeUIScheme) || (scheme == kLumoUIScheme);
+   bool devtools_url = (scheme == kDevToolsScheme);
+   if (chrome_url || devtools_url || url::IsStandard(scheme)) {
+-    // Replace the about: scheme with the chrome: scheme.
+-    std::string url(scheme == url::kAboutScheme ? kChromeUIScheme : scheme);
++    // Replace the about: and lumo: schemes with the chrome: scheme
++    // (lumo:// is the user-facing alias, chrome:// is canonical).
++    std::string url(
++        (scheme == url::kAboutScheme || scheme == kLumoUIScheme)
++            ? kChromeUIScheme
++            : scheme);
+     url.append(url::kStandardSchemeSeparator);
+ 
+     // We need to check whether the |username| is valid because it is our
+@@ -632,8 +639,16 @@
+     }
+ 
+     if (parts.host.is_valid()) {
+-      FixupHost(trimmed.substr(parts.host.begin, parts.host.len),
+-                 desired_tld, &url);
++      // Lumo (desktop patch 0023): "ver" is an alias for the version
++      // page: lumo://ver canonicalizes to chrome://version. This
++      // only runs for the lumo: scheme; chrome://ver is untouched.
++      if (scheme == kLumoUIScheme &&
++          trimmed.substr(parts.host.begin, parts.host.len) == "ver") {
++        url.append("version");
++      } else {
++        FixupHost(trimmed.substr(parts.host.begin, parts.host.len),
++                   desired_tld, &url);
++      }
+     }
+     if (chrome_url && !parts.host.is_valid()) {
+       url.append(kChromeUIDefaultHost);
+@@ -742,7 +757,11 @@
+                         const std::string& scheme2) {
+   return scheme1 == scheme2 ||
+          (scheme1 == url::kAboutScheme && scheme2 == kChromeUIScheme) ||
+-         (scheme1 == kChromeUIScheme && scheme2 == url::kAboutScheme);
++         (scheme1 == kChromeUIScheme && scheme2 == url::kAboutScheme) ||
++         (scheme1 == kLumoUIScheme && scheme2 == url::kAboutScheme) ||
++         (scheme1 == url::kAboutScheme && scheme2 == kLumoUIScheme) ||
++         (scheme1 == kLumoUIScheme && scheme2 == kChromeUIScheme) ||
++         (scheme1 == kChromeUIScheme && scheme2 == kLumoUIScheme);
+ }
+ 
+ }  // namespace url_formatter
+diff --git a/chrome/browser/history/history_utils.cc b/chrome/browser/history/history_utils.cc
+--- a/chrome/browser/history/history_utils.cc
++++ b/chrome/browser/history/history_utils.cc
+@@ -25,6 +25,7 @@
+       url.SchemeIs(url::kContentScheme) ||
+       url.SchemeIs(content::kChromeDevToolsScheme) ||
+       url.SchemeIs(content::kChromeUIScheme) ||
++      url.SchemeIs(content::kLumoUIScheme) ||
+       url.SchemeIs(content::kChromeUIUntrustedScheme) ||
+       url.SchemeIs(content::kViewSourceScheme) ||
+       url.SchemeIs(chrome::kChromeNativeScheme) ||
+diff --git a/chrome/browser/profiles/profile_io_data.cc b/chrome/browser/profiles/profile_io_data.cc
+--- a/chrome/browser/profiles/profile_io_data.cc
++++ b/chrome/browser/profiles/profile_io_data.cc
+@@ -44,6 +44,7 @@
+       extensions::kExtensionScheme,
+ #endif
+       content::kChromeUIScheme,
++      content::kLumoUIScheme,
+       content::kChromeUIUntrustedScheme,
+       url::kDataScheme,
+ #if BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/ui/incognito_allowed_url.cc b/chrome/browser/ui/incognito_allowed_url.cc
+--- a/chrome/browser/ui/incognito_allowed_url.cc
++++ b/chrome/browser/ui/incognito_allowed_url.cc
+@@ -23,7 +23,8 @@
+ bool IsHostAllowedInIncognito(const GURL& url) {
+   std::string_view scheme = url.scheme();
+   std::string_view host = url.host();
+-  if (scheme != content::kChromeUIScheme) {
++  if (scheme != content::kChromeUIScheme &&
++      scheme != content::kLumoUIScheme) {
+     return true;
+   }
+ 
+diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -1103,7 +1103,8 @@
+     return true;
+   }
+ 
+-  if (!url.SchemeIs(content::kChromeUIScheme)) {
++  if (!url.SchemeIs(content::kChromeUIScheme) &&
++      !url.SchemeIs(content::kLumoUIScheme)) {
+     return false;
+   }
+ 
+diff --git a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlConstants.java b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlConstants.java
+--- a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlConstants.java
++++ b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlConstants.java
+@@ -18,6 +18,9 @@
+     public static final String APP_INTENT_SCHEME = "android-app";
+     public static final String BLOB_SCHEME = "blob";
+     public static final String CHROME_SCHEME = "chrome";
++    // Lumo: user-facing alias for the chrome scheme (desktop patch
++    // 0023 port). Canonical URLs stay chrome://; see UrlUtilities.
++    public static final String LUMO_SCHEME = "lumo";
+     public static final String CHROME_EXTENSION_SCHEME = "chrome-extension";
+     public static final String CHROME_NATIVE_SCHEME = "chrome-native";
+     public static final String CONTENT_SCHEME = "content";
+diff --git a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlUtilities.java b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlUtilities.java
+--- a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlUtilities.java
++++ b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlUtilities.java
+@@ -64,6 +64,7 @@
+     private static final Set<String> INTERNAL_SCHEMES =
+             Set.of(
+                     UrlConstants.CHROME_SCHEME,
++                    UrlConstants.LUMO_SCHEME,
+                     UrlConstants.CHROME_NATIVE_SCHEME,
+                     UrlConstants.ABOUT_SCHEME);
+ 
+@@ -97,7 +98,8 @@
+     public static boolean isAcceptedScheme(@Nullable GURL url) {
+         if (GURL.isEmptyOrInvalid(url)) return false;
+         return SUPPORTED_SCHEMES.contains(url.getScheme())
+-                || (url.getScheme().equals(UrlConstants.CHROME_SCHEME)
++                || ((url.getScheme().equals(UrlConstants.CHROME_SCHEME)
++                                || url.getScheme().equals(UrlConstants.LUMO_SCHEME))
+                         && EmbedderSupportFeatures.ANDROID_CHROME_SCHEME_NAVIGATION_KILL_SWITCH
+                                 .isEnabled());
+     }
+@@ -142,7 +144,27 @@
+      */
+     public static boolean isChromeScheme(@Nullable String scheme) {
+         return UrlConstants.CHROME_SCHEME.equalsIgnoreCase(scheme)
++                || UrlConstants.LUMO_SCHEME.equalsIgnoreCase(scheme)
+                 || UrlConstants.CHROME_NATIVE_SCHEME.equalsIgnoreCase(scheme);
++    }
++
++    /**
++     * Lumo: canonicalizes a lumo:// alias URL to the chrome:// URL it
++     * stands for (desktop patch 0023 port), including the lumo://ver
++     * alias for the version page. Non-lumo URLs are returned as-is.
++     */
++    public static GURL canonicalizeLumoUrl(GURL url) {
++        if (GURL.isEmptyOrInvalid(url)
++                || !UrlConstants.LUMO_SCHEME.equals(url.getScheme())) {
++            return url;
++        }
++        String spec = url.getSpec();
++        String rest = spec.substring(UrlConstants.LUMO_SCHEME.length() + 1);
++        if (rest.equals("//ver") || rest.startsWith("//ver/")
++                || rest.startsWith("//ver?") || rest.startsWith("//ver#")) {
++            rest = "//version" + rest.substring("//ver".length());
++        }
++        return new GURL(UrlConstants.CHROME_SCHEME + ":" + rest);
+     }
+ 
+     /**
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarData.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarData.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarData.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarData.java
+@@ -44,6 +44,7 @@
+             Set.of(
+                     ContentUrlConstants.ABOUT_SCHEME,
+                     UrlConstants.CHROME_SCHEME,
++                    UrlConstants.LUMO_SCHEME,
+                     UrlConstants.DATA_SCHEME,
+                     UrlConstants.DISTILLER_SCHEME,
+                     UrlConstants.FILE_SCHEME,
+@@ -120,6 +121,25 @@
+ 
+         String displayTextStr = displayText == null ? "" : displayText.toString();
+ 
++        // Lumo (desktop patch 0030 port): internal pages display as
++        // lumo:// while the canonical URL stays chrome://. Editing
++        // text follows the display; submitting it canonicalizes back
++        // through url_fixer. Spanned display text is left alone so
++        // highlighting offsets cannot be corrupted.
++        if (UrlConstants.CHROME_SCHEME.equals(url.getScheme())
++                && displayTextStr.startsWith(UrlConstants.CHROME_SCHEME + ":")) {
++            displayTextStr =
++                    UrlConstants.LUMO_SCHEME
++                            + displayTextStr.substring(UrlConstants.CHROME_SCHEME.length());
++            displayText = displayTextStr;
++            if (editingText != null
++                    && editingText.startsWith(UrlConstants.CHROME_SCHEME + ":")) {
++                editingText =
++                        UrlConstants.LUMO_SCHEME
++                                + editingText.substring(UrlConstants.CHROME_SCHEME.length());
++            }
++        }
++
+         // The displayText may come with scheme stripped. In these cases, attempting to extract
+         // scheme (e.g. via Uri.parse()) may return
+         // - hostname, if the address includes port number
+@@ -129,6 +149,10 @@
+         // Instead of attempting to extract scheme from already modified URL, verify if the
+         // displayText begins with what we know to be the current URL scheme.
+         String scheme = url.getScheme();
++        if (UrlConstants.CHROME_SCHEME.equals(scheme)
++                && displayTextStr.startsWith(UrlConstants.LUMO_SCHEME + ":")) {
++            scheme = UrlConstants.LUMO_SCHEME;
++        }
+         int pathSearchOffset = 0;
+         if (!scheme.isEmpty() && displayTextStr.startsWith(scheme + ":")) {
+             if (!SCHEMES_TO_SPLIT.contains(scheme)) {
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/InterceptNavigationDelegateImpl.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/InterceptNavigationDelegateImpl.java
+--- a/components/external_intents/android/java/src/org/chromium/components/external_intents/InterceptNavigationDelegateImpl.java
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/InterceptNavigationDelegateImpl.java
+@@ -26,6 +26,7 @@
+ import org.chromium.blink.mojom.WebFeature;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.components.embedder_support.util.UrlConstants;
+ import org.chromium.components.embedder_support.util.UrlUtilities;
+ import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResult;
+ import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResultType;
+@@ -240,6 +241,39 @@
+             RequiredCallback<Boolean> resultCallback) {
+         // We should never get here for non-main-frame navigations.
+         if (!navigationHandle.isInPrimaryMainFrame()) throw new RuntimeException();
++
++        // Lumo (desktop patch 0023 port): lumo:// is an alias for
++        // chrome://. Canonicalize and load the chrome:// URL, but
++        // only when the navigation does not come from web content:
++        // browser-initiated navigations, navigations with no
++        // initiator, and navigations from internal pages may use
++        // the alias; a web page linking to lumo:// is blocked, the
++        // same as it would be for chrome://.
++        if (UrlConstants.LUMO_SCHEME.equals(escapedUrl.getScheme())) {
++            Origin initiator = navigationHandle.getInitiatorOrigin();
++            String initiatorScheme = initiator == null ? null : initiator.getScheme();
++            boolean fromWebContent =
++                    navigationHandle.isRendererInitiated()
++                            && initiatorScheme != null
++                            && !UrlUtilities.isChromeScheme(initiatorScheme)
++                            && !UrlConstants.ABOUT_SCHEME.equals(initiatorScheme);
++            if (!fromWebContent) {
++                GURL canonicalUrl = UrlUtilities.canonicalizeLumoUrl(escapedUrl);
++                LoadUrlParams loadUrlParams =
++                        new LoadUrlParams(
++                                canonicalUrl, navigationHandle.pageTransition());
++                loadUrlParams.setIsRendererInitiated(
++                        navigationHandle.isRendererInitiated());
++                // Loading asynchronously, like clobberMainFrame: loading
++                // synchronously would cancel this navigation and can
++                // lead to use-after-free (crbug.com/732260).
++                PostTask.postTask(
++                        TaskTraits.UI_DEFAULT,
++                        () -> mClient.loadUrlIfPossible(loadUrlParams));
++            }
++            resultCallback.onResult(true);
++            return;
++        }
+ 
+         RedirectHandler redirectHandler = mClient.getOrCreateRedirectHandler();
+         redirectHandler.updateNewUrlLoading(
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -283,6 +283,9 @@
+                 <data android:scheme="http" />
+                 <data android:scheme="https" />
+                 <data android:scheme="about" />
++                <!-- Lumo: lumo:// is the user-facing alias for chrome://
++                     internal pages (desktop patch 0023 port). -->
++                <data android:scheme="lumo" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 {% endblock %}
+             </intent-filter>

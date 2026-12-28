@@ -50,3 +50,5 @@ preinstall-github-japanese.patch
 lumo-shield-companion.patch
 localize-remaining-ja.patch
 lumo-extension-update-notify-android.patch
+lumo-url-scheme-alias-android.patch
+lumo-welcome-flow-android.patch

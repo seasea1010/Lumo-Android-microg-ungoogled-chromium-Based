@@ -1,0 +1,1626 @@
+subject: Add Lumo welcome flow (desktop 0010/0025 port)
+
+Complete Android port of the desktop welcome flow: desktop patch 0010
+(welcome and credits screens), desktop patch 0025 (shown again after an
+upgrade), and the 2026-12-20 redesign plan with the owner's specified
+colors (deep navy #0d1d3a, blue #3f77dd, purple #815aac, pink #9b557f,
+green #456951, white 13% dot pattern, slide/fade next/back animation,
+step dots, no backdrop blur). Android has no intro WebUI and the
+upstream first-run experience is disabled in this tree, so the flow is
+a native full-screen dialog hooked into the same onResume entries as
+the startup lock (tabbed mode and settings; custom tabs excluded),
+waiting for the startup lock to unlock first.
+
+Steps with nothing dropped: welcome, credits with the formal
+"Copyright \u00a9 2025\u20132026 seasea1010. All rights reserved." text,
+proprietary/AI-credit/license separation adapted to the Android base
+(Chromium and ungoogled-chromium BSD 3-Clause; microg-ungoogled-
+chromium, Bromite and Cromite GPL-3.0; uBlock Origin GPLv3) and an
+explicit consent checkbox gate, appearance (system/light/dark wired
+to NightModeUtils plus the pure-black toggle), default search engine
+choice wired to TemplateUrlService, sign-in/Sync choice wired to the
+real fullscreen sign-in flow, bookmark HTML import wired to the
+Cromite importer already in this tree, default-browser request through
+RoleManager with the set-state check and auto-advance, and a
+completion step with the drawn check mark. Back is shown on every
+step but the first and animates in reverse; Back on the first step
+aborts the launch like closing the desktop welcome window.
+
+Shown once per app version (versionName/versionCode) on first run and
+after a version-changing upgrade, mirroring desktop 0025's
+once-per-build rule; Android has no embedded Lumo build number, so
+the app version is the key. Completion is recorded only when the flow
+finishes, not when offered like desktop, so the consent gate cannot
+be skipped by closing it. Progress and consent persist across
+activity recreation (rotation, theme change). Animations honor the
+system animator duration scale. Depends on the startup lock, launch
+notify, pure-black, bookmark import/export and extension-update-
+notify patches before it in the series (hooks, PURE_BLACK key,
+importBookmarks API, and the string-file tail context).
+---
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -38,6 +38,7 @@
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java",
+   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+   "java/src/org/chromium/chrome/browser/PlayServicesVersionInfo.java",
+   "java/src/org/chromium/chrome/browser/ServiceTabLauncher.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -57,6 +57,7 @@
+ import org.chromium.chrome.browser.language.GlobalAppLocaleController;
+ import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
++import org.chromium.chrome.browser.lumo.LumoWelcome;
+ import org.chromium.chrome.browser.night_mode.GlobalNightModeStateProviderHolder;
+ import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
+ import org.chromium.chrome.browser.night_mode.NightModeUtils;
+@@ -291,6 +292,10 @@
+         // opt-in, user-configured destination, first launch only.
+         // No-op while locked; the unlock path calls it again.
+         LumoLaunchNotify.maybeNotify(this);
++        // Lumo (welcome flow, desktop patches 0010/0025 port):
++        // first run and after a version-changing upgrade. Waits
++        // for the startup lock above to unlock first.
++        LumoWelcome.maybeShowWelcome(this);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -83,6 +83,7 @@
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+ import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
++import org.chromium.chrome.browser.lumo.LumoWelcome;
+ import org.chromium.chrome.browser.ChromeActivitySessionTracker;
+ import org.chromium.chrome.browser.ChromeApplicationImpl;
+ import org.chromium.chrome.browser.ChromeKeyboardVisibilityDelegate;
+@@ -1865,6 +1866,10 @@
+         // opt-in, user-configured destination, first launch only.
+         // No-op while locked; the unlock path calls it again.
+         LumoLaunchNotify.maybeNotify(this);
++        // Lumo (welcome flow, desktop patches 0010/0025 port):
++        // first run and after a version-changing upgrade, tabbed
++        // mode only. Waits for the startup lock to unlock first.
++        LumoWelcome.maybeShowWelcome(this);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java
+@@ -0,0 +1,1317 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.animation.ValueAnimator;
++import android.app.Activity;
++import android.app.Dialog;
++import android.app.role.RoleManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.content.pm.PackageInfo;
++import android.content.res.Configuration;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RadialGradient;
++import android.graphics.RectF;
++import android.graphics.Shader;
++import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.Settings;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.Window;
++import android.view.WindowManager;
++import android.view.animation.PathInterpolator;
++import android.widget.CheckBox;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Switch;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
++import org.chromium.chrome.browser.ChromeTabbedActivity;
++import org.chromium.chrome.browser.app.ChromeActivity;
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
++import org.chromium.chrome.browser.night_mode.NightModeUtils;
++import org.chromium.chrome.browser.night_mode.ThemeType;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
++import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
++import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
++import org.chromium.chrome.browser.ui.signin.FullscreenSigninAndHistorySyncConfig;
++import org.chromium.components.search_engines.TemplateUrl;
++import org.chromium.components.search_engines.TemplateUrlService;
++import org.chromium.components.signin.identitymanager.IdentityManager;
++import org.chromium.components.signin.metrics.SigninAccessPoint;
++import org.chromium.ui.base.WindowAndroid;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Lumo welcome flow for Android: a complete port of the desktop welcome
++ * flow (desktop patches 0010 and 0025 plus the 2026-12-20 redesign plan),
++ * adapted to a native full-screen dialog because Android has no intro
++ * WebUI and the upstream first-run experience is disabled by the
++ * Vanadium patch in this tree.
++ *
++ * <p>Steps, in order, with nothing dropped from the desktop plan:
++ * welcome, credits with an explicit consent gate, appearance
++ * (system/light/dark plus the pure-black toggle), default search engine
++ * choice wired to TemplateUrlService, sign-in/Sync choice wired to the
++ * real fullscreen sign-in flow, bookmark HTML import wired to the
++ * Cromite bookmark importer already in this tree, default-browser
++ * request through RoleManager, and a completion step. Every step after
++ * the first has a Back button; Back on the first step aborts the launch
++ * like closing the desktop welcome window. The credits step cannot be
++ * passed until the consent checkbox is checked.
++ *
++ * <p>Shown once per app version (versionName + versionCode): on first
++ * run and again after an upgrade that changes the version, mirroring
++ * desktop patch 0025's once-per-build upgrade welcome. Android has no
++ * embedded Lumo build number pipeline, so the app version is the key.
++ * The version is recorded only when the flow is completed, not when it
++ * is offered like desktop, because the consent gate must not be
++ * skippable by closing the flow. In-progress step and consent state are
++ * persisted so activity recreation (rotation, theme change) resumes
++ * where the user was instead of restarting the flow.
++ *
++ * <p>Design follows the owner's specified colors exactly: deep navy
++ * #0d1d3a base, blue #3f77dd, purple #815aac, pink #9b557f and green
++ * #456951 pools along the bottom, a white 13% dot pattern, a translucent
++ * dark card without backdrop blur (the redesign plan dropped the blur
++ * for performance), white primary buttons with navy text, step dots
++ * that stretch into a pill, 28dp slide/fade transitions at 380ms with
++ * the Material standard easing curve, staggered child entrances, and a
++ * drawn check mark on the completion step. Animations are disabled when
++ * the system animator duration scale is zero.
++ *
++ * <p>Coverage: hooked into ChromeActivity.onResume (tabbed mode only;
++ * custom tabs are excluded) and ChromeBaseAppCompatActivity.onResume
++ * (settings), the same entries as the startup lock. If the startup
++ * lock is enabled and not yet unlocked, the welcome waits and retries,
++ * so sign-in and import cannot be used to walk around the lock.
++ */
++@NullMarked
++public final class LumoWelcome {
++    private static final String PREFS_NAME = "lumo_welcome";
++    private static final String KEY_SHOWN_VERSION = "shown_version";
++    private static final String KEY_PROGRESS_STEP = "progress_step";
++    private static final String KEY_PROGRESS_CONSENT = "progress_consent";
++
++    private static final int STEP_WELCOME = 0;
++    private static final int STEP_CREDITS = 1;
++    private static final int STEP_APPEARANCE = 2;
++    private static final int STEP_SEARCH = 3;
++    private static final int STEP_SYNC = 4;
++    private static final int STEP_IMPORT = 5;
++    private static final int STEP_DEFAULT_BROWSER = 6;
++    private static final int STEP_DONE = 7;
++    private static final int STEP_COUNT = 8;
++
++    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
++    private static final PathInterpolator EASING = new PathInterpolator(0.2f, 0f, 0f, 1f);
++
++    private static boolean sShowing;
++    private static boolean sRetryPending;
++    private static @Nullable WelcomeDialog sDialog;
++
++    private LumoWelcome() {}
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext()
++                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    private static String currentVersionKey(Context context) {
++        try {
++            PackageInfo info =
++                    context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
++            long code =
++                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
++                            ? info.getLongVersionCode()
++                            : info.versionCode;
++            return info.versionName + "/" + code;
++        } catch (Exception e) {
++            return "unknown";
++        }
++    }
++
++    /**
++     * Shows the welcome flow when this app version has not completed it
++     * yet. Called from onResume of the tabbed activity and of AppCompat
++     * activities (settings); custom tabs never trigger it.
++     */
++    public static void maybeShowWelcome(Activity activity) {
++        if (sShowing) {
++            if (sDialog != null) sDialog.refreshDynamicState();
++            return;
++        }
++        if (activity.isFinishing() || activity.isDestroyed()) return;
++        if (!(activity instanceof ChromeTabbedActivity)
++                && !(activity instanceof ChromeBaseAppCompatActivity)) {
++            return;
++        }
++        if (currentVersionKey(activity).equals(prefs(activity).getString(KEY_SHOWN_VERSION, ""))) {
++            return;
++        }
++        if (LumoStartupLock.isEnabled(activity) && !LumoStartupLock.isUnlocked()) {
++            // Wait for the startup lock; the unlock path does not resume
++            // the activity, so poll until it opens.
++            if (!sRetryPending) {
++                sRetryPending = true;
++                MAIN_HANDLER.postDelayed(
++                        () -> {
++                            sRetryPending = false;
++                            maybeShowWelcome(activity);
++                        },
++                        500);
++            }
++            return;
++        }
++        sShowing = true;
++        sDialog = new WelcomeDialog(activity);
++        sDialog.show();
++    }
++
++    private static void onDialogClosed() {
++        sShowing = false;
++        sDialog = null;
++    }
++
++    private static @Nullable Profile currentProfile(Activity activity) {
++        if (activity instanceof ChromeActivity chromeActivity) {
++            var supplier = chromeActivity.getProfileProviderSupplier();
++            if (supplier != null && supplier.get() != null) {
++                return supplier.get().getOriginalProfile();
++            }
++        }
++        try {
++            return ProfileManager.getLastUsedRegularProfile();
++        } catch (IllegalStateException e) {
++            return null;
++        }
++    }
++
++    // ------------------------------------------------------------------
++    // Background: specified gradient, color pools, dot pattern, veil.
++    // Drawn once per size change into the view; no backdrop blur.
++    // ------------------------------------------------------------------
++
++    private static final class WelcomeBackgroundView extends View {
++        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private boolean mDarkVeil;
++
++        WelcomeBackgroundView(Context context) {
++            super(context);
++        }
++
++        void setDarkVeil(boolean darkVeil) {
++            if (mDarkVeil != darkVeil) {
++                mDarkVeil = darkVeil;
++                invalidate();
++            }
++        }
++
++        @Override
++        protected void onDraw(Canvas canvas) {
++            super.onDraw(canvas);
++            float w = getWidth();
++            float h = getHeight();
++            if (w <= 0 || h <= 0) return;
++
++            mPaint.setShader(
++                    new LinearGradient(
++                            0,
++                            0,
++                            0,
++                            h,
++                            new int[] {
++                                0xFF0D1D3A, 0xFF142247, 0xFF24365F, 0xFF3A4470, 0xFF4C5A78
++                            },
++                            new float[] {0f, 0.26f, 0.52f, 0.78f, 1f},
++                            Shader.TileMode.CLAMP));
++            canvas.drawRect(0, 0, w, h, mPaint);
++
++            // Color pools along the bottom edge, per the specified image.
++            drawPool(canvas, w, h, 0.08f, 1.08f, 0.75f, 0.95f, 0xFF3F77DD);
++            drawPool(canvas, w, h, 0.46f, 1.12f, 0.65f, 0.90f, 0xFF815AAC);
++            drawPool(canvas, w, h, 0.74f, 1.10f, 0.60f, 0.88f, 0xFF9B557F);
++            drawPool(canvas, w, h, 1.03f, 1.05f, 0.45f, 0.85f, 0xFF456951);
++            mPaint.setShader(null);
++
++            // White 13% dot pattern, 24x21dp tile, 1.3dp dots.
++            float density = getResources().getDisplayMetrics().density;
++            mPaint.setColor(Color.argb(33, 255, 255, 255));
++            float stepX = 24 * density;
++            float stepY = 21 * density;
++            float radius = 1.3f * density;
++            for (float y = stepY / 2; y < h; y += stepY) {
++                for (float x = stepX / 2; x < w; x += stepX) {
++                    canvas.drawCircle(x, y, radius, mPaint);
++                }
++            }
++
++            // Light veil brightens a little, dark veil sinks a little;
++            // the specified colors themselves do not change.
++            canvas.drawColor(mDarkVeil ? Color.argb(77, 0, 0, 0) : Color.argb(26, 255, 255, 255));
++        }
++
++        private void drawPool(
++                Canvas canvas,
++                float w,
++                float h,
++                float centerXFraction,
++                float centerYFraction,
++                float radiusXFraction,
++                float radiusYFraction,
++                int color) {
++            float cx = centerXFraction * w;
++            float cy = centerYFraction * h;
++            float rx = radiusXFraction * w;
++            float ry = radiusYFraction * h;
++            mPaint.setShader(
++                    new RadialGradient(
++                            cx,
++                            cy,
++                            rx,
++                            new int[] {color, Color.TRANSPARENT},
++                            new float[] {0f, 0.62f},
++                            Shader.TileMode.CLAMP));
++            canvas.save();
++            canvas.translate(cx, cy);
++            canvas.scale(1f, ry / rx);
++            canvas.translate(-cx, -cy);
++            canvas.drawCircle(cx, cy, rx, mPaint);
++            canvas.restore();
++        }
++    }
++
++    /** Drawn check mark for the completion step: circle, then check. */
++    private static final class CheckMarkView extends View {
++        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private float mProgress;
++
++        CheckMarkView(Context context) {
++            super(context);
++            mPaint.setStyle(Paint.Style.STROKE);
++            mPaint.setStrokeCap(Paint.Cap.ROUND);
++            mPaint.setStrokeJoin(Paint.Join.ROUND);
++        }
++
++        void startAnimation(boolean reducedMotion) {
++            if (reducedMotion) {
++                mProgress = 1f;
++                invalidate();
++                return;
++            }
++            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
++            animator.setDuration(900);
++            animator.setInterpolator(EASING);
++            animator.addUpdateListener(
++                    animation -> {
++                        mProgress = (float) animation.getAnimatedValue();
++                        invalidate();
++                    });
++            animator.start();
++        }
++
++        @Override
++        protected void onDraw(Canvas canvas) {
++            super.onDraw(canvas);
++            float size = Math.min(getWidth(), getHeight());
++            if (size <= 0) return;
++            float density = getResources().getDisplayMetrics().density;
++            mPaint.setStrokeWidth(4 * density);
++            float inset = 6 * density;
++            RectF oval =
++                    new RectF(
++                            (getWidth() - size) / 2 + inset,
++                            (getHeight() - size) / 2 + inset,
++                            (getWidth() + size) / 2 - inset,
++                            (getHeight() + size) / 2 - inset);
++            float circleFraction = Math.min(mProgress / 0.61f, 1f);
++            mPaint.setColor(0xFF7FD4F7);
++            canvas.drawArc(oval, -90f, 360f * circleFraction, false, mPaint);
++            float checkFraction = Math.max(0f, Math.min((mProgress - 0.61f) / 0.39f, 1f));
++            if (checkFraction > 0f) {
++                float cx = getWidth() / 2f;
++                float cy = getHeight() / 2f;
++                float unit = size / 100f;
++                Path check = new Path();
++                check.moveTo(cx - 26 * unit, cy + 2 * unit);
++                check.lineTo(cx - 8 * unit, cy + 20 * unit);
++                check.lineTo(cx + 28 * unit, cy - 20 * unit);
++                android.graphics.PathMeasure measure =
++                        new android.graphics.PathMeasure(check, false);
++                Path partial = new Path();
++                measure.getSegment(0, measure.getLength() * checkFraction, partial, true);
++                mPaint.setColor(Color.WHITE);
++                canvas.drawPath(partial, mPaint);
++            }
++        }
++    }
++
++    // ------------------------------------------------------------------
++    // The full-screen welcome dialog.
++    // ------------------------------------------------------------------
++
++    private static final class WelcomeDialog extends Dialog {
++        private final Activity mActivity;
++        private final boolean mReducedMotion;
++        private final List<View> mSteps = new ArrayList<>();
++        private final List<View> mDots = new ArrayList<>();
++
++        private @Nullable WelcomeBackgroundView mBackground;
++        private @Nullable FrameLayout mStepContainer;
++        private @Nullable TextView mBackButton;
++        private @Nullable TextView mNextButton;
++        private @Nullable CheckBox mConsentCheckbox;
++        private @Nullable LinearLayout mSearchOptions;
++        private @Nullable TextView mSearchStatus;
++        private @Nullable TextView mSyncStatus;
++        private @Nullable TextView mSyncButton;
++        private @Nullable TextView mDefaultBrowserStatus;
++        private @Nullable TextView mDefaultBrowserButton;
++        private @Nullable CheckMarkView mCheckMark;
++        private final List<View> mAppearanceCards = new ArrayList<>();
++
++        private int mStep;
++        private boolean mTransitioning;
++        private boolean mSearchPopulated;
++        private boolean mWasDefaultBrowser;
++
++        WelcomeDialog(Activity activity) {
++            super(activity, android.R.style.Theme_Material_NoActionBar);
++            mActivity = activity;
++            float scale =
++                    Settings.Global.getFloat(
++                            activity.getContentResolver(),
++                            Settings.Global.ANIMATOR_DURATION_SCALE,
++                            1f);
++            mReducedMotion = scale == 0f;
++        }
++
++        private float dp(float value) {
++            return value * mActivity.getResources().getDisplayMetrics().density;
++        }
++
++        private int dpi(float value) {
++            return Math.round(dp(value));
++        }
++
++        @Override
++        protected void onCreate(android.os.Bundle savedInstanceState) {
++            super.onCreate(savedInstanceState);
++            setCancelable(false);
++            setCanceledOnTouchOutside(false);
++            Window window = getWindow();
++            if (window != null) {
++                window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
++                window.setLayout(
++                        WindowManager.LayoutParams.MATCH_PARENT,
++                        WindowManager.LayoutParams.MATCH_PARENT);
++                window.setStatusBarColor(0xFF0D1D3A);
++                window.setNavigationBarColor(0xFF0D1D3A);
++            }
++            setContentView(buildContent());
++
++            SharedPreferences prefs = prefs(mActivity);
++            boolean consent = prefs.getBoolean(KEY_PROGRESS_CONSENT, false);
++            int restored = prefs.getInt(KEY_PROGRESS_STEP, STEP_WELCOME);
++            if (restored < STEP_WELCOME || restored >= STEP_COUNT) restored = STEP_WELCOME;
++            if (restored > STEP_CREDITS && !consent) restored = STEP_CREDITS;
++            if (mConsentCheckbox != null) mConsentCheckbox.setChecked(consent);
++            showStep(restored, 0);
++        }
++
++        @Override
++        public boolean onKeyDown(int keyCode, KeyEvent event) {
++            if (keyCode == KeyEvent.KEYCODE_BACK) {
++                onBackPressed();
++                return true;
++            }
++            return super.onKeyDown(keyCode, event);
++        }
++
++        @Override
++        protected void onStop() {
++            super.onStop();
++            // Activity recreation (rotation, theme change) destroys this
++            // dialog with its activity; the next onResume shows a fresh
++            // one restored from the persisted progress.
++            if (mActivity.isDestroyed() || mActivity.isFinishing()) {
++                onDialogClosed();
++            }
++        }
++
++        private View buildContent() {
++            FrameLayout root = new FrameLayout(mActivity);
++            mBackground = new WelcomeBackgroundView(mActivity);
++            mBackground.setDarkVeil(isDarkThemeEffective());
++            root.addView(
++                    mBackground,
++                    new FrameLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.MATCH_PARENT));
++
++            ScrollView scroll = new ScrollView(mActivity);
++            scroll.setFillViewport(true);
++            root.addView(
++                    scroll,
++                    new FrameLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.MATCH_PARENT));
++
++            LinearLayout center = new LinearLayout(mActivity);
++            center.setOrientation(LinearLayout.VERTICAL);
++            center.setGravity(Gravity.CENTER);
++            center.setPadding(dpi(20), dpi(28), dpi(20), dpi(28));
++            scroll.addView(
++                    center,
++                    new ScrollView.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT));
++
++            LinearLayout card = new LinearLayout(mActivity);
++            card.setOrientation(LinearLayout.VERTICAL);
++            card.setPadding(dpi(28), dpi(32), dpi(28), dpi(24));
++            GradientDrawable cardBackground = new GradientDrawable();
++            cardBackground.setColor(Color.argb(148, 13, 20, 43));
++            cardBackground.setCornerRadius(dp(28));
++            cardBackground.setStroke(dpi(1), Color.argb(41, 255, 255, 255));
++            card.setBackground(cardBackground);
++            int screenWidth = mActivity.getResources().getDisplayMetrics().widthPixels;
++            int cardWidth = Math.min(screenWidth - dpi(40), dpi(560));
++            LinearLayout.LayoutParams cardParams =
++                    new LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
++            cardParams.gravity = Gravity.CENTER_HORIZONTAL;
++            center.addView(card, cardParams);
++
++            mStepContainer = new FrameLayout(mActivity);
++            card.addView(
++                    mStepContainer,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT));
++            buildSteps();
++            for (View step : mSteps) {
++                step.setVisibility(View.GONE);
++                mStepContainer.addView(
++                        step,
++                        new FrameLayout.LayoutParams(
++                                ViewGroup.LayoutParams.MATCH_PARENT,
++                                ViewGroup.LayoutParams.WRAP_CONTENT));
++            }
++
++            // Step dots.
++            LinearLayout dots = new LinearLayout(mActivity);
++            dots.setOrientation(LinearLayout.HORIZONTAL);
++            dots.setGravity(Gravity.CENTER);
++            LinearLayout.LayoutParams dotsParams =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            dotsParams.topMargin = dpi(24);
++            card.addView(dots, dotsParams);
++            for (int i = 0; i < STEP_COUNT; i++) {
++                View dot = new View(mActivity);
++                GradientDrawable dotBackground = new GradientDrawable();
++                dotBackground.setShape(GradientDrawable.RECTANGLE);
++                dotBackground.setCornerRadius(dp(4));
++                dotBackground.setColor(Color.argb(89, 255, 255, 255));
++                dot.setBackground(dotBackground);
++                LinearLayout.LayoutParams dotParams =
++                        new LinearLayout.LayoutParams(dpi(8), dpi(8));
++                dotParams.leftMargin = dpi(4);
++                dotParams.rightMargin = dpi(4);
++                dots.addView(dot, dotParams);
++                mDots.add(dot);
++            }
++
++            // Back / Next row. Back is shown on every step but the first.
++            LinearLayout buttons = new LinearLayout(mActivity);
++            buttons.setOrientation(LinearLayout.HORIZONTAL);
++            buttons.setGravity(Gravity.CENTER_VERTICAL);
++            LinearLayout.LayoutParams buttonsParams =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            buttonsParams.topMargin = dpi(20);
++            card.addView(buttons, buttonsParams);
++
++            mBackButton = makeButton(R.string.lumo_welcome_back, false);
++            mBackButton.setOnClickListener(v -> onBackPressed());
++            buttons.addView(mBackButton);
++
++            View spacer = new View(mActivity);
++            buttons.addView(
++                    spacer,
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++
++            mNextButton = makeButton(R.string.lumo_welcome_next, true);
++            mNextButton.setOnClickListener(v -> onNextPressed());
++            buttons.addView(mNextButton);
++
++            return root;
++        }
++
++        private TextView makeButton(int textRes, boolean primary) {
++            TextView button = new TextView(mActivity);
++            button.setText(textRes);
++            button.setTextSize(15);
++            button.setGravity(Gravity.CENTER);
++            button.setPadding(dpi(22), dpi(12), dpi(22), dpi(12));
++            button.setClickable(true);
++            button.setFocusable(true);
++            GradientDrawable background = new GradientDrawable();
++            background.setCornerRadius(dp(24));
++            if (primary) {
++                background.setColor(Color.WHITE);
++                button.setTextColor(0xFF14264F);
++                button.setTypeface(button.getTypeface(), android.graphics.Typeface.BOLD);
++            } else {
++                background.setColor(Color.TRANSPARENT);
++                background.setStroke(dpi(1), Color.argb(115, 255, 255, 255));
++                button.setTextColor(Color.WHITE);
++            }
++            button.setBackground(background);
++            addPressFeedback(button);
++            return button;
++        }
++
++        private void addPressFeedback(View view) {
++            view.setOnTouchListener(
++                    (v, event) -> {
++                        if (mReducedMotion) return false;
++                        if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
++                            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start();
++                        } else if (event.getAction() == android.view.MotionEvent.ACTION_UP
++                                || event.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
++                            v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
++                        }
++                        return false;
++                    });
++        }
++
++        private TextView makeTitle(int textRes) {
++            TextView title = new TextView(mActivity);
++            title.setText(textRes);
++            title.setTextSize(28);
++            title.setTextColor(Color.WHITE);
++            title.setGravity(Gravity.CENTER);
++            return title;
++        }
++
++        private TextView makeBody(int textRes) {
++            TextView body = new TextView(mActivity);
++            body.setText(textRes);
++            body.setTextSize(15);
++            body.setLineSpacing(0, 1.45f);
++            body.setTextColor(Color.argb(199, 255, 255, 255));
++            body.setGravity(Gravity.CENTER);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(14);
++            body.setLayoutParams(params);
++            return body;
++        }
++
++        private LinearLayout makeStep() {
++            LinearLayout step = new LinearLayout(mActivity);
++            step.setOrientation(LinearLayout.VERTICAL);
++            step.setGravity(Gravity.CENTER_HORIZONTAL);
++            return step;
++        }
++
++        private void buildSteps() {
++            mSteps.add(buildWelcomeStep());
++            mSteps.add(buildCreditsStep());
++            mSteps.add(buildAppearanceStep());
++            mSteps.add(buildSearchStep());
++            mSteps.add(buildSyncStep());
++            mSteps.add(buildImportStep());
++            mSteps.add(buildDefaultBrowserStep());
++            mSteps.add(buildDoneStep());
++        }
++
++        private View buildWelcomeStep() {
++            LinearLayout step = makeStep();
++            ImageView logo = new ImageView(mActivity);
++            try {
++                logo.setImageDrawable(
++                        mActivity
++                                .getPackageManager()
++                                .getApplicationIcon(mActivity.getPackageName()));
++            } catch (Exception e) {
++                logo.setVisibility(View.GONE);
++            }
++            logo.setContentDescription(
++                    mActivity.getString(R.string.lumo_welcome_title));
++            LinearLayout.LayoutParams logoParams =
++                    new LinearLayout.LayoutParams(dpi(72), dpi(72));
++            logoParams.gravity = Gravity.CENTER_HORIZONTAL;
++            logoParams.bottomMargin = dpi(20);
++            step.addView(logo, logoParams);
++            step.addView(makeTitle(R.string.lumo_welcome_title));
++            step.addView(makeBody(R.string.lumo_welcome_subtitle));
++            TextView stage = makeBody(R.string.lumo_welcome_dev_stage);
++            stage.setTextSize(12);
++            stage.setTextColor(Color.argb(140, 255, 255, 255));
++            step.addView(stage);
++            return step;
++        }
++
++        private View buildCreditsStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_credits_title));
++            int[] paragraphs = {
++                R.string.lumo_welcome_credits_copyright,
++                R.string.lumo_welcome_credits_proprietary,
++                R.string.lumo_welcome_credits_ai,
++                R.string.lumo_welcome_credits_base,
++                R.string.lumo_welcome_credits_ublock,
++                R.string.lumo_welcome_credits_full_text,
++            };
++            for (int paragraph : paragraphs) {
++                TextView body = makeBody(paragraph);
++                body.setGravity(Gravity.START);
++                body.setTextSize(13.5f);
++                step.addView(body);
++            }
++            mConsentCheckbox = new CheckBox(mActivity);
++            mConsentCheckbox.setText(R.string.lumo_welcome_consent);
++            mConsentCheckbox.setTextColor(Color.WHITE);
++            mConsentCheckbox.setTextSize(15);
++            mConsentCheckbox.setButtonTintList(
++                    android.content.res.ColorStateList.valueOf(Color.WHITE));
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(20);
++            step.addView(mConsentCheckbox, params);
++            mConsentCheckbox.setOnCheckedChangeListener(
++                    (buttonView, isChecked) -> {
++                        prefs(mActivity)
++                                .edit()
++                                .putBoolean(KEY_PROGRESS_CONSENT, isChecked)
++                                .apply();
++                        updateButtons();
++                    });
++            return step;
++        }
++
++        private View buildAppearanceStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_appearance_title));
++            step.addView(makeBody(R.string.lumo_welcome_appearance_body));
++            int[] labels = {
++                R.string.lumo_welcome_appearance_system,
++                R.string.lumo_welcome_appearance_light,
++                R.string.lumo_welcome_appearance_dark,
++            };
++            int[] values = {ThemeType.SYSTEM_DEFAULT, ThemeType.LIGHT, ThemeType.DARK};
++            for (int i = 0; i < labels.length; i++) {
++                final int value = values[i];
++                View card = makeOptionCard(labels[i], () -> selectAppearance(value));
++                step.addView(card);
++                mAppearanceCards.add(card);
++            }
++            LinearLayout pureBlackRow = new LinearLayout(mActivity);
++            pureBlackRow.setOrientation(LinearLayout.HORIZONTAL);
++            pureBlackRow.setGravity(Gravity.CENTER_VERTICAL);
++            LinearLayout.LayoutParams rowParams =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            rowParams.topMargin = dpi(18);
++            step.addView(pureBlackRow, rowParams);
++            TextView pureBlackLabel = new TextView(mActivity);
++            pureBlackLabel.setText(R.string.lumo_welcome_appearance_pure_black);
++            pureBlackLabel.setTextColor(Color.WHITE);
++            pureBlackLabel.setTextSize(15);
++            pureBlackRow.addView(
++                    pureBlackLabel,
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++            Switch pureBlackSwitch = new Switch(mActivity);
++            pureBlackSwitch.setChecked(
++                    ChromeSharedPreferences.getInstance()
++                            .readBoolean(ChromePreferenceKeys.PURE_BLACK, true));
++            pureBlackSwitch.setOnCheckedChangeListener(
++                    (buttonView, isChecked) ->
++                            ChromeSharedPreferences.getInstance()
++                                    .writeBoolean(ChromePreferenceKeys.PURE_BLACK, isChecked));
++            pureBlackRow.addView(pureBlackSwitch);
++            refreshAppearanceSelection();
++            return step;
++        }
++
++        private View makeOptionCard(int labelRes, Runnable onSelect) {
++            LinearLayout card = new LinearLayout(mActivity);
++            card.setOrientation(LinearLayout.HORIZONTAL);
++            card.setGravity(Gravity.CENTER_VERTICAL);
++            card.setPadding(dpi(18), dpi(14), dpi(18), dpi(14));
++            card.setClickable(true);
++            card.setFocusable(true);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(12);
++            card.setLayoutParams(params);
++            TextView label = new TextView(mActivity);
++            label.setText(labelRes);
++            label.setTextColor(Color.WHITE);
++            label.setTextSize(16);
++            card.addView(
++                    label,
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++            TextView check = new TextView(mActivity);
++            check.setText("✓");
++            check.setTextColor(Color.WHITE);
++            check.setTextSize(18);
++            check.setVisibility(View.INVISIBLE);
++            card.addView(check);
++            card.setTag(check);
++            card.setOnClickListener(v -> onSelect.run());
++            addPressFeedback(card);
++            setOptionCardSelected(card, false);
++            return card;
++        }
++
++        private void setOptionCardSelected(View card, boolean selected) {
++            GradientDrawable background = new GradientDrawable();
++            background.setCornerRadius(dp(16));
++            background.setColor(
++                    selected
++                            ? Color.argb(46, 255, 255, 255)
++                            : Color.argb(26, 255, 255, 255));
++            background.setStroke(
++                    dpi(selected ? 2 : 1),
++                    selected ? Color.WHITE : Color.argb(64, 255, 255, 255));
++            card.setBackground(background);
++            Object tag = card.getTag();
++            if (tag instanceof TextView check) {
++                if (selected && check.getVisibility() != View.VISIBLE && !mReducedMotion) {
++                    check.setVisibility(View.VISIBLE);
++                    check.setScaleX(0.4f);
++                    check.setScaleY(0.4f);
++                    check.animate()
++                            .scaleX(1f)
++                            .scaleY(1f)
++                            .setDuration(220)
++                            .setInterpolator(EASING)
++                            .start();
++                } else {
++                    check.setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
++                }
++            }
++        }
++
++        private boolean isDarkThemeEffective() {
++            int setting = NightModeUtils.getThemeSetting();
++            if (setting == ThemeType.DARK) return true;
++            if (setting == ThemeType.LIGHT) return false;
++            int uiMode =
++                    mActivity.getResources().getConfiguration().uiMode
++                            & Configuration.UI_MODE_NIGHT_MASK;
++            return uiMode == Configuration.UI_MODE_NIGHT_YES;
++        }
++
++        private void selectAppearance(int value) {
++            NightModeUtils.setThemeSetting(value);
++            if (mBackground != null) mBackground.setDarkVeil(isDarkThemeEffective());
++            refreshAppearanceSelection();
++        }
++
++        private void refreshAppearanceSelection() {
++            int current = NightModeUtils.getThemeSetting();
++            int[] values = {ThemeType.SYSTEM_DEFAULT, ThemeType.LIGHT, ThemeType.DARK};
++            for (int i = 0; i < mAppearanceCards.size() && i < values.length; i++) {
++                setOptionCardSelected(mAppearanceCards.get(i), values[i] == current);
++            }
++        }
++
++        private View buildSearchStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_search_title));
++            step.addView(makeBody(R.string.lumo_welcome_search_body));
++            mSearchStatus = makeBody(R.string.lumo_welcome_search_loading);
++            step.addView(mSearchStatus);
++            mSearchOptions = new LinearLayout(mActivity);
++            mSearchOptions.setOrientation(LinearLayout.VERTICAL);
++            step.addView(
++                    mSearchOptions,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT));
++            return step;
++        }
++
++        private void populateSearchOptions() {
++            if (mSearchPopulated || mSearchOptions == null || mSearchStatus == null) return;
++            Profile profile = currentProfile(mActivity);
++            if (profile == null) {
++                mSearchStatus.setText(R.string.lumo_welcome_search_unavailable);
++                return;
++            }
++            TemplateUrlService service = TemplateUrlServiceFactory.getForProfile(profile);
++            service.runWhenLoaded(
++                    () -> {
++                        if (mSearchPopulated || mSearchOptions == null || mSearchStatus == null) {
++                            return;
++                        }
++                        mSearchPopulated = true;
++                        boolean managed = service.isDefaultSearchManaged();
++                        TemplateUrl defaultEngine = service.getDefaultSearchEngineTemplateUrl();
++                        String defaultKeyword =
++                                defaultEngine == null ? "" : defaultEngine.getKeyword();
++                        List<View> cards = new ArrayList<>();
++                        for (TemplateUrl engine : service.getTemplateUrls()) {
++                            if (!engine.getIsPrepopulatedOrProgramProvided()
++                                    && !engine.getKeyword().equals(defaultKeyword)) {
++                                continue;
++                            }
++                            final String keyword = engine.getKeyword();
++                            LinearLayout card = new LinearLayout(mActivity);
++                            card.setOrientation(LinearLayout.HORIZONTAL);
++                            card.setGravity(Gravity.CENTER_VERTICAL);
++                            card.setPadding(dpi(18), dpi(12), dpi(18), dpi(12));
++                            card.setClickable(!managed);
++                            card.setFocusable(!managed);
++                            LinearLayout.LayoutParams params =
++                                    new LinearLayout.LayoutParams(
++                                            ViewGroup.LayoutParams.MATCH_PARENT,
++                                            ViewGroup.LayoutParams.WRAP_CONTENT);
++                            params.topMargin = dpi(10);
++                            card.setLayoutParams(params);
++                            TextView label = new TextView(mActivity);
++                            label.setText(engine.getShortName());
++                            label.setTextColor(Color.WHITE);
++                            label.setTextSize(16);
++                            card.addView(
++                                    label,
++                                    new LinearLayout.LayoutParams(
++                                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++                            TextView check = new TextView(mActivity);
++                            check.setText("✓");
++                            check.setTextColor(Color.WHITE);
++                            check.setTextSize(18);
++                            check.setVisibility(View.INVISIBLE);
++                            card.addView(check);
++                            card.setTag(check);
++                            setOptionCardSelected(card, keyword.equals(defaultKeyword));
++                            card.setOnClickListener(
++                                    v -> {
++                                        service.setSearchEngine(keyword);
++                                        for (View other : cards) {
++                                            setOptionCardSelected(other, other == card);
++                                        }
++                                    });
++                            addPressFeedback(card);
++                            cards.add(card);
++                            mSearchOptions.addView(card);
++                        }
++                        mSearchStatus.setText(
++                                managed
++                                        ? R.string.lumo_welcome_search_managed
++                                        : R.string.lumo_welcome_search_hint);
++                    });
++        }
++
++        private View buildSyncStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_sync_title));
++            step.addView(makeBody(R.string.lumo_welcome_sync_body));
++            mSyncStatus = makeBody(R.string.lumo_welcome_sync_signed_out);
++            step.addView(mSyncStatus);
++            mSyncButton = makeButton(R.string.lumo_welcome_sync_sign_in, false);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.WRAP_CONTENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(18);
++            params.gravity = Gravity.CENTER_HORIZONTAL;
++            step.addView(mSyncButton, params);
++            mSyncButton.setOnClickListener(v -> launchSignin());
++            return step;
++        }
++
++        private void refreshSyncStatus() {
++            if (mSyncStatus == null || mSyncButton == null) return;
++            boolean signedIn = false;
++            Profile profile = currentProfile(mActivity);
++            if (profile != null) {
++                IdentityManager identityManager =
++                        IdentityServicesProvider.get().getIdentityManager(profile);
++                signedIn = identityManager != null && identityManager.hasPrimaryAccount();
++            }
++            mSyncStatus.setText(
++                    signedIn
++                            ? R.string.lumo_welcome_sync_signed_in
++                            : R.string.lumo_welcome_sync_signed_out);
++            mSyncButton.setVisibility(signedIn ? View.GONE : View.VISIBLE);
++        }
++
++        private void launchSignin() {
++            Profile profile = currentProfile(mActivity);
++            if (profile == null) {
++                Toast.makeText(
++                                mActivity,
++                                R.string.lumo_welcome_sync_unavailable,
++                                Toast.LENGTH_LONG)
++                        .show();
++                return;
++            }
++            FullscreenSigninAndHistorySyncConfig config =
++                    FullscreenSigninAndHistorySyncConfig.builder(
++                                    mActivity.getString(R.string.lumo_welcome_sync_title),
++                                    mActivity.getString(R.string.lumo_welcome_sync_body),
++                                    mActivity.getString(R.string.lumo_welcome_sync_dismiss),
++                                    mActivity.getString(R.string.lumo_welcome_sync_history_title),
++                                    mActivity.getString(R.string.lumo_welcome_sync_history_body))
++                            .build();
++            Intent intent =
++                    SigninAndHistorySyncActivityLauncherImpl.get()
++                            .createFullscreenSigninIntentOrShowError(
++                                    mActivity, profile, config, SigninAccessPoint.START_PAGE);
++            if (intent == null) {
++                Toast.makeText(
++                                mActivity,
++                                R.string.lumo_welcome_sync_unavailable,
++                                Toast.LENGTH_LONG)
++                        .show();
++                return;
++            }
++            mActivity.startActivity(intent);
++        }
++
++        private View buildImportStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_import_title));
++            step.addView(makeBody(R.string.lumo_welcome_import_body));
++            TextView importButton = makeButton(R.string.lumo_welcome_import_button, false);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.WRAP_CONTENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(18);
++            params.gravity = Gravity.CENTER_HORIZONTAL;
++            step.addView(importButton, params);
++            importButton.setOnClickListener(v -> launchBookmarkImport());
++            return step;
++        }
++
++        private void launchBookmarkImport() {
++            Profile profile = currentProfile(mActivity);
++            WindowAndroid windowAndroid = null;
++            if (mActivity instanceof ChromeActivity chromeActivity) {
++                windowAndroid = chromeActivity.getWindowAndroid();
++            }
++            if (profile == null || windowAndroid == null) {
++                Toast.makeText(
++                                mActivity,
++                                R.string.lumo_welcome_import_unavailable,
++                                Toast.LENGTH_LONG)
++                        .show();
++                return;
++            }
++            BookmarkModel model = BookmarkModel.getForProfile(profile);
++            final WindowAndroid window = windowAndroid;
++            model.finishLoadingBookmarkModel(() -> model.importBookmarks(window));
++        }
++
++        private View buildDefaultBrowserStep() {
++            LinearLayout step = makeStep();
++            step.addView(makeTitle(R.string.lumo_welcome_default_browser_title));
++            step.addView(makeBody(R.string.lumo_welcome_default_browser_body));
++            mDefaultBrowserStatus = makeBody(R.string.lumo_welcome_default_browser_not_set);
++            step.addView(mDefaultBrowserStatus);
++            mDefaultBrowserButton =
++                    makeButton(R.string.lumo_welcome_default_browser_button, false);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.WRAP_CONTENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dpi(18);
++            params.gravity = Gravity.CENTER_HORIZONTAL;
++            step.addView(mDefaultBrowserButton, params);
++            mDefaultBrowserButton.setOnClickListener(v -> requestDefaultBrowser());
++            mWasDefaultBrowser = isDefaultBrowser();
++            return step;
++        }
++
++        private boolean isDefaultBrowser() {
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
++            RoleManager roleManager = mActivity.getSystemService(RoleManager.class);
++            return roleManager != null
++                    && roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER)
++                    && roleManager.isRoleHeld(RoleManager.ROLE_BROWSER);
++        }
++
++        private void requestDefaultBrowser() {
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
++                Toast.makeText(
++                                mActivity,
++                                R.string.lumo_welcome_default_browser_unavailable,
++                                Toast.LENGTH_LONG)
++                        .show();
++                return;
++            }
++            RoleManager roleManager = mActivity.getSystemService(RoleManager.class);
++            if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
++                Toast.makeText(
++                                mActivity,
++                                R.string.lumo_welcome_default_browser_unavailable,
++                                Toast.LENGTH_LONG)
++                        .show();
++                return;
++            }
++            if (roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)) {
++                refreshDefaultBrowserStatus();
++                return;
++            }
++            mActivity.startActivityForResult(
++                    roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 0);
++        }
++
++        private void refreshDefaultBrowserStatus() {
++            if (mDefaultBrowserStatus == null || mDefaultBrowserButton == null) return;
++            boolean isDefault = isDefaultBrowser();
++            mDefaultBrowserStatus.setText(
++                    isDefault
++                            ? R.string.lumo_welcome_default_browser_set
++                            : R.string.lumo_welcome_default_browser_not_set);
++            mDefaultBrowserButton.setVisibility(isDefault ? View.GONE : View.VISIBLE);
++            if (isDefault && !mWasDefaultBrowser && mStep == STEP_DEFAULT_BROWSER) {
++                // Desktop plan: check pop, "set" state, then advance to
++                // the completion step after a short pause.
++                mWasDefaultBrowser = true;
++                updateButtons();
++                MAIN_HANDLER.postDelayed(
++                        () -> {
++                            if (isShowing() && mStep == STEP_DEFAULT_BROWSER) {
++                                showStep(STEP_DONE, 1);
++                            }
++                        },
++                        mReducedMotion ? 0 : 650);
++            } else {
++                mWasDefaultBrowser = isDefault;
++                updateButtons();
++            }
++        }
++
++        private View buildDoneStep() {
++            LinearLayout step = makeStep();
++            mCheckMark = new CheckMarkView(mActivity);
++            LinearLayout.LayoutParams checkParams =
++                    new LinearLayout.LayoutParams(dpi(96), dpi(96));
++            checkParams.gravity = Gravity.CENTER_HORIZONTAL;
++            checkParams.bottomMargin = dpi(20);
++            step.addView(mCheckMark, checkParams);
++            step.addView(makeTitle(R.string.lumo_welcome_done_title));
++            step.addView(makeBody(R.string.lumo_welcome_done_body));
++            return step;
++        }
++
++        // --------------------------------------------------------------
++        // Navigation between steps.
++        // --------------------------------------------------------------
++
++        void refreshDynamicState() {
++            refreshSyncStatus();
++            refreshDefaultBrowserStatus();
++            if (mStep == STEP_SEARCH) populateSearchOptions();
++        }
++
++        private void onNextPressed() {
++            if (mTransitioning) return;
++            if (mStep == STEP_CREDITS
++                    && (mConsentCheckbox == null || !mConsentCheckbox.isChecked())) {
++                return;
++            }
++            if (mStep == STEP_DONE) {
++                finishFlow();
++                return;
++            }
++            showStep(mStep + 1, 1);
++        }
++
++        private void onBackPressed() {
++            if (mTransitioning) return;
++            if (mStep == STEP_WELCOME) {
++                // Closing the desktop welcome window aborts the launch;
++                // consent is not recorded, so the flow returns next time.
++                prefs(mActivity)
++                        .edit()
++                        .remove(KEY_PROGRESS_STEP)
++                        .remove(KEY_PROGRESS_CONSENT)
++                        .apply();
++                dismiss();
++                onDialogClosed();
++                mActivity.finishAffinity();
++                return;
++            }
++            showStep(mStep - 1, -1);
++        }
++
++        private void finishFlow() {
++            prefs(mActivity)
++                    .edit()
++                    .putString(KEY_SHOWN_VERSION, currentVersionKey(mActivity))
++                    .remove(KEY_PROGRESS_STEP)
++                    .remove(KEY_PROGRESS_CONSENT)
++                    .apply();
++            dismiss();
++            onDialogClosed();
++        }
++
++        private void showStep(int step, int direction) {
++            if (step < 0 || step >= STEP_COUNT) return;
++            View outgoing = mSteps.get(mStep);
++            View incoming = mSteps.get(step);
++            boolean sameStep = step == mStep && direction == 0;
++            mStep = step;
++            prefs(mActivity).edit().putInt(KEY_PROGRESS_STEP, step).apply();
++            updateDots();
++            updateButtons();
++            if (step == STEP_SEARCH) populateSearchOptions();
++            if (step == STEP_SYNC) refreshSyncStatus();
++            if (step == STEP_DEFAULT_BROWSER) refreshDefaultBrowserStatus();
++            if (step == STEP_APPEARANCE) refreshAppearanceSelection();
++
++            if (sameStep || mReducedMotion || direction == 0) {
++                for (View view : mSteps) view.setVisibility(View.GONE);
++                incoming.setVisibility(View.VISIBLE);
++                incoming.setAlpha(1f);
++                incoming.setTranslationX(0f);
++                staggerEntrance(incoming);
++                if (step == STEP_DONE && mCheckMark != null) {
++                    mCheckMark.startAnimation(mReducedMotion);
++                }
++                return;
++            }
++
++            mTransitioning = true;
++            float shift = dp(28) * direction;
++            incoming.setVisibility(View.VISIBLE);
++            incoming.setAlpha(0f);
++            incoming.setTranslationX(shift);
++            outgoing.animate()
++                    .alpha(0f)
++                    .translationX(-shift)
++                    .setDuration(200)
++                    .setInterpolator(EASING)
++                    .withEndAction(
++                            () -> {
++                                outgoing.setVisibility(View.GONE);
++                                outgoing.setAlpha(1f);
++                                outgoing.setTranslationX(0f);
++                            })
++                    .start();
++            incoming.animate()
++                    .alpha(1f)
++                    .translationX(0f)
++                    .setStartDelay(40)
++                    .setDuration(380)
++                    .setInterpolator(EASING)
++                    .withEndAction(() -> mTransitioning = false)
++                    .start();
++            MAIN_HANDLER.postDelayed(() -> mTransitioning = false, 450);
++            staggerEntrance(incoming);
++            if (step == STEP_DONE && mCheckMark != null) {
++                mCheckMark.startAnimation(false);
++            }
++        }
++
++        private void staggerEntrance(View stepView) {
++            if (mReducedMotion || !(stepView instanceof ViewGroup group)) return;
++            for (int i = 0; i < group.getChildCount(); i++) {
++                View child = group.getChildAt(i);
++                child.setAlpha(0f);
++                child.setTranslationY(dp(10));
++                child.animate()
++                        .alpha(1f)
++                        .translationY(0f)
++                        .setStartDelay(i * 50L)
++                        .setDuration(450)
++                        .setInterpolator(EASING)
++                        .start();
++            }
++        }
++
++        private void updateDots() {
++            for (int i = 0; i < mDots.size(); i++) {
++                View dot = mDots.get(i);
++                boolean current = i == mStep;
++                GradientDrawable background = new GradientDrawable();
++                background.setShape(GradientDrawable.RECTANGLE);
++                background.setCornerRadius(dp(4));
++                background.setColor(
++                        current ? Color.WHITE : Color.argb(89, 255, 255, 255));
++                dot.setBackground(background);
++                int targetWidth = dpi(current ? 26 : 8);
++                if (mReducedMotion) {
++                    ViewGroup.LayoutParams params = dot.getLayoutParams();
++                    params.width = targetWidth;
++                    dot.setLayoutParams(params);
++                } else {
++                    int startWidth = dot.getLayoutParams().width;
++                    ValueAnimator animator = ValueAnimator.ofInt(startWidth, targetWidth);
++                    animator.setDuration(360);
++                    animator.setInterpolator(EASING);
++                    animator.addUpdateListener(
++                            animation -> {
++                                ViewGroup.LayoutParams params = dot.getLayoutParams();
++                                params.width = (int) animation.getAnimatedValue();
++                                dot.setLayoutParams(params);
++                            });
++                    animator.start();
++                }
++            }
++        }
++
++        private void updateButtons() {
++            if (mBackButton == null || mNextButton == null) return;
++            mBackButton.setVisibility(mStep == STEP_WELCOME ? View.INVISIBLE : View.VISIBLE);
++            int nextText;
++            if (mStep == STEP_DONE) {
++                nextText = R.string.lumo_welcome_start;
++            } else if (mStep == STEP_DEFAULT_BROWSER && !isDefaultBrowser()) {
++                nextText = R.string.lumo_welcome_not_now;
++            } else {
++                nextText = R.string.lumo_welcome_next;
++            }
++            mNextButton.setText(nextText);
++            boolean nextEnabled =
++                    mStep != STEP_CREDITS
++                            || (mConsentCheckbox != null && mConsentCheckbox.isChecked());
++            mNextButton.setEnabled(nextEnabled);
++            mNextButton.setAlpha(nextEnabled ? 1f : 0.4f);
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8317,6 +8317,150 @@
+       <message name="IDS_LUMO_EXT_NOTIFY_CHANNEL_NAME" desc="Name of the Android notification channel for extension update notifications (Lumo patch 0063).">
+       拡張機能の更新
+     </message>
++    <message name="IDS_LUMO_WELCOME_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Welcome to Lumo
++    </message>
++    <message name="IDS_LUMO_WELCOME_SUBTITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Lumo is a browser based on Chromium. It works the way you expect a browser to, so you can start using it right away.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEV_STAGE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      This browser is in an experimental development stage.
++    </message>
++    <message name="IDS_LUMO_WELCOME_NEXT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Next
++    </message>
++    <message name="IDS_LUMO_WELCOME_BACK" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Back
++    </message>
++    <message name="IDS_LUMO_WELCOME_NOT_NOW" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Not now
++    </message>
++    <message name="IDS_LUMO_WELCOME_START" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Start browsing
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Before you start
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_COPYRIGHT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Copyright © 2025–2026 seasea1010. All rights reserved.
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_PROPRIETARY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      The copyright in Lumo’s own code, branding and binaries belongs to seasea1010. Using, copying, modifying, redistributing or selling them without the copyright holder’s written permission is prohibited.
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_AI" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      This browser was developed with the assistance of AI (Muse). Planning and direction are by seasea1010; most of the implementation and build work was done by AI.
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_BASE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Lumo for Android is based on Chromium and ungoogled-chromium (BSD 3-Clause License) and on microg-ungoogled-chromium, Bromite and Cromite (GNU General Public License v3). Their license terms and copyright notices are retained in this build.
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_UBLOCK" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      The bundled uBlock Origin, a content blocker by Raymond Hill (gorhill) and contributors, is published under the GNU General Public License v3 (GPLv3).
++    </message>
++    <message name="IDS_LUMO_WELCOME_CREDITS_FULL_TEXT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      The full license texts and copyright notices for every component are available at lumo://credits.
++    </message>
++    <message name="IDS_LUMO_WELCOME_CONSENT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      I understand the above and agree to use Lumo.
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Appearance
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Choose how Lumo looks. You can change this later in Settings.
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_SYSTEM" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      System default
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_LIGHT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Light
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_DARK" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Dark
++    </message>
++    <message name="IDS_LUMO_WELCOME_APPEARANCE_PURE_BLACK" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Use pure black in dark mode
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Search engine
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Choose the search engine used from the address bar. You can change this later in Settings.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_LOADING" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Loading search engines…
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_HINT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Tap a search engine to make it the default.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_MANAGED" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      The default search engine is managed by policy and cannot be changed here.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SEARCH_UNAVAILABLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Search engines are not ready yet. You can choose one later in Settings.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Sign in and sync
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Sign in to sync your bookmarks, history and passwords across devices. You can also do this later in Settings.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_SIGNED_OUT" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      You are not signed in.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_SIGNED_IN" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      You are signed in.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_SIGN_IN" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Sign in
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_DISMISS" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Skip for now
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_HISTORY_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Sync your history
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_HISTORY_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Choose whether to sync your browsing history with your account.
++    </message>
++    <message name="IDS_LUMO_WELCOME_SYNC_UNAVAILABLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Sign-in is not available right now. You can sign in later in Settings.
++    </message>
++    <message name="IDS_LUMO_WELCOME_IMPORT_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Import bookmarks
++    </message>
++    <message name="IDS_LUMO_WELCOME_IMPORT_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Bring your bookmarks from another browser by choosing its exported bookmark HTML file. You can also do this later from the bookmarks screen.
++    </message>
++    <message name="IDS_LUMO_WELCOME_IMPORT_BUTTON" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Choose a file to import
++    </message>
++    <message name="IDS_LUMO_WELCOME_IMPORT_UNAVAILABLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Import is not available from here. Open Lumo’s main window and use the bookmarks screen.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Default browser
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Make Lumo your default browser so links from other apps open here.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_NOT_SET" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Lumo is not your default browser yet.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_SET" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Lumo is your default browser.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_BUTTON" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Make default
++    </message>
++    <message name="IDS_LUMO_WELCOME_DEFAULT_BROWSER_UNAVAILABLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      The default browser cannot be changed on this device.
++    </message>
++    <message name="IDS_LUMO_WELCOME_DONE_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      You are all set
++    </message>
++    <message name="IDS_LUMO_WELCOME_DONE_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
++      Everything you chose here can be changed later in Settings. Welcome to Lumo.
++    </message>
+   </messages>
+   </release>
+ </grit>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -2290,2 +2290,50 @@
+ <translation id="8129266367131301611">プロキシ設定</translation>
++<translation id="7599456023641161001">Lumo へようこそ</translation>
++<translation id="6568054412732790133">Lumo は Chromium をベースにしたブラウザです。いつものブラウザと同じ感覚で、そのまま使い始められます。</translation>
++<translation id="7983314072860719313">このブラウザーは試験的な開発段階です</translation>
++<translation id="1201402288615127009">次へ</translation>
++<translation id="385051799172605136">戻る</translation>
++<translation id="3479552764303398839">今はしない</translation>
++<translation id="6871397658902960384">はじめる</translation>
++<translation id="4560354972660156456">はじめる前に</translation>
++<translation id="8786032775063620063">Copyright © 2025–2026 seasea1010. All rights reserved.</translation>
++<translation id="8920694487582571817">Lumo 独自のコード、ブランドおよびバイナリの著作権は seasea1010 に帰属します。著作権者の書面による許可なく、これらを使用、複製、改変、再配布または販売することを禁じます。</translation>
++<translation id="7230202681031236387">このブラウザは、AI（Muse）の支援を受けて開発されました。企画と指示は seasea1010、実装とビルド作業の大部分は AI が担当しました。</translation>
++<translation id="6490454127416554477">Lumo Android は Chromium と ungoogled-chromium（BSD 3条項ライセンス）、および microg-ungoogled-chromium、Bromite、Cromite（GNU General Public License v3）をベースにしています。そのライセンス条件と著作権表示はこのビルドにも保持されています。</translation>
++<translation id="1803501919155636036">同梱の uBlock Origin（Raymond Hill（gorhill）氏と協力者によるコンテンツ ブロッカー）は GNU General Public License v3（GPLv3）で公開されています。</translation>
++<translation id="5741719260437055778">各コンポーネントのライセンス全文と著作権表示は lumo://credits で確認できます。</translation>
++<translation id="2005779707015815702">上記を理解し、Lumo の利用に同意します</translation>
++<translation id="2433507940547922241">外観</translation>
++<translation id="5390809579557946763">Lumo の見た目を選んでください。あとから設定で変更できます。</translation>
++<translation id="4650364565596261010">システムの既定</translation>
++<translation id="1807246157184219062">ライト</translation>
++<translation id="2414886740292270097">ダーク</translation>
++<translation id="4346294166419509228">ダークモードで純黒を使う</translation>
++<translation id="1506061864768559482">検索エンジン</translation>
++<translation id="1795123153025645857">アドレスバーで使う検索エンジンを選んでください。あとから設定で変更できます。</translation>
++<translation id="1968461336200514601">検索エンジンを読み込んでいます…</translation>
++<translation id="7561344090018979194">タップすると既定の検索エンジンになります。</translation>
++<translation id="8993424406467729511">既定の検索エンジンはポリシーで管理されているため、ここでは変更できません。</translation>
++<translation id="5674396367506102520">検索エンジンの準備がまだできていません。あとから設定で選べます。</translation>
++<translation id="468249400587767128">サインインと同期</translation>
++<translation id="4073292483668761483">サインインすると、ブックマークや履歴、パスワードを端末間で同期できます。あとから設定でも行えます。</translation>
++<translation id="1103944865872533806">サインインしていません。</translation>
++<translation id="6085690304698224074">サインイン済みです。</translation>
++<translation id="3950820424414687140">サインイン</translation>
++<translation id="1377600615067678409">今はしない</translation>
++<translation id="1141588974358898156">履歴を同期</translation>
++<translation id="6884452977866066905">閲覧履歴をアカウントと同期するかどうかを選んでください。</translation>
++<translation id="6486842263816184838">現在サインインできません。あとから設定でサインインできます。</translation>
++<translation id="8457451314607652708">ブックマークのインポート</translation>
++<translation id="7173827480996736960">他のブラウザから書き出したブックマークの HTML ファイルを選ぶと、ブックマークを取り込めます。あとからブックマーク画面でも行えます。</translation>
++<translation id="163925990739635411">ファイルを選んで取り込む</translation>
++<translation id="5901563500243458034">ここからは取り込めません。Lumo のメイン画面を開いてブックマーク画面から行ってください。</translation>
++<translation id="2893168226686371498">既定のブラウザ</translation>
++<translation id="1108464396140601182">Lumo を既定のブラウザにすると、他のアプリのリンクがここで開きます。</translation>
++<translation id="9013966391676563649">Lumo はまだ既定のブラウザではありません。</translation>
++<translation id="2425768514318741465">Lumo が既定のブラウザに設定されました。</translation>
++<translation id="7136694880210472378">既定にする</translation>
++<translation id="297024861416134078">この端末では既定のブラウザを変更できません。</translation>
++<translation id="771696790157713002">準備ができました</translation>
++<translation id="114801629057377703">ここで選んだ内容は、あとから設定で変更できます。Lumo へようこそ。</translation>
+ </translationbundle>
+\ No newline at end of file
