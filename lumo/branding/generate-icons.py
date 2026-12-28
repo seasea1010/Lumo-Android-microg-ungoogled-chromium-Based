@@ -12,6 +12,10 @@ square Lumo icon (navy square + single cyan L, no glow/gradient/gloss).
   circle mask clipped it).
 - monochrome_app_icon.png: same placement, white with the L alpha, for the
   themed (monochrome) icon layer.
+- misc/brand_icons/: in-app product logos (fre_product_logo,
+  product_logo_name, chromelogo16) per density, derived from the square
+  composition.  The widget preview image there is composited separately
+  from the upstream preview (orb replaced by the Lumo icon).
 
 Usage: generate-icons.py <path-to-lumo-icon-square-1600.png> <repo-root>
 """
@@ -19,7 +23,7 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 NAVY = np.array([25, 29, 73], dtype=float)
 CYAN = np.array([0, 168, 222], dtype=float)
@@ -64,6 +68,31 @@ def main() -> None:
         mono[:, :, 3] = np.array(canvas)[:, :, 3]
         Image.fromarray(mono, "RGBA").save(f"{out}/monochrome_app_icon.png")
         print(density, "done")
+
+    # In-app product logos, at the upstream drawable sizes.
+    brand = os.path.join(repo_root, "misc", "brand_icons")
+    for density, scale in (("mdpi", 1), ("hdpi", 1.5), ("xhdpi", 2),
+                           ("xxhdpi", 3), ("xxxhdpi", 4)):
+        out = os.path.join(brand, f"drawable-{density}")
+        os.makedirs(out, exist_ok=True)
+        fre_sz = int(130 * scale)
+        src.resize((fre_sz, fre_sz), Image.LANCZOS).save(
+            f"{out}/fre_product_logo.png")
+        fav_sz = int(16 * scale)
+        src.resize((fav_sz, fav_sz), Image.LANCZOS).save(
+            f"{out}/chromelogo16.png")
+        w, h = int(103 * scale), int(21 * scale)
+        canvas = Image.new("RGBA", (w * 4, h * 4), (0, 0, 0, 0))
+        canvas.paste(src.resize((h * 4, h * 4), Image.LANCZOS), (0, 0))
+        font = ImageFont.truetype(
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            int(h * 4 * 0.72))
+        ImageDraw.Draw(canvas).text(
+            (h * 4 + int(h * 4 * 0.28), h * 2), "Lumo", font=font,
+            fill=(32, 33, 36, 255), anchor="lm")
+        canvas.resize((w, h), Image.LANCZOS).save(
+            f"{out}/product_logo_name.png")
+        print("brand", density, "done")
 
 
 if __name__ == "__main__":

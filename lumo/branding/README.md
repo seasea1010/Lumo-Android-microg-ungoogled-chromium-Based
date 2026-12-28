@@ -14,6 +14,15 @@
   抜き出して 90% 縮小・中央配置（アダプティブアイコンのセーフゾーン配慮）。
   `layered_app_icon_background.png`（背景）は紺一色。
 - 再生成は `generate-icons.py`（原画のパスはスクリプト冒頭で指定）。
+- アプリ内の製品ロゴ類も `misc/brand_icons/` に生成済みで、`build.sh` が上書きする：
+  `fre_product_logo.png`（初回起動・サインイン・安全プロモ・自動入力ヘッダー）と
+  `product_logo_name.png`（ロゴ＋Lumo の文字）は
+  `components/browser_ui/styles/android/java/res_chromium/drawable-*` へ、
+  `chromelogo16.png`（既定ファビコン・カスタムタブのブランド表示）は
+  `chrome/browser/ui/android/favicon/java/res/drawable-*` へ、
+  クイックアクション検索ウィジェットのプレビュー画像はそのまま差し替え。
+  通知の小アイコン `ic_chrome.xml`（Chromium のシルエット）は `build.sh` が
+  L のベクターで書き換える。
 
 ## パッケージ名・アプリ名
 

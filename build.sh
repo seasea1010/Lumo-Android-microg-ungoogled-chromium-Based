@@ -503,6 +503,35 @@ for _ic in src/chrome/android/java/res_base/drawable/ic_launcher.xml \
   grep -q '<monochrome' "$_ic" \
     || { echo "FATAL: monochrome layer missing in $_ic"; exit 1; }
 done
+# In-app product logos: upstream fre_product_logo / product_logo_name
+# (first-run, sign-in, safety promo, autofill headers) and
+# chromelogo16 (default favicon, custom-tab branding) are the
+# Chromium orb; the notification small icon ic_chrome.xml is its
+# silhouette; the quick-action widget preview image embeds it too.
+for _d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+  cp "misc/brand_icons/drawable-${_d}/fre_product_logo.png" \
+     "misc/brand_icons/drawable-${_d}/product_logo_name.png" \
+     "src/components/browser_ui/styles/android/java/res_chromium/drawable-${_d}/"
+  cp "misc/brand_icons/drawable-${_d}/chromelogo16.png" \
+     "src/chrome/browser/ui/android/favicon/java/res/drawable-${_d}/"
+done
+cp misc/brand_icons/quick_action_search_widget_small_preview.png \
+   src/chrome/browser/ui/android/quickactionsearchwidget/java/res/drawable-nodpi/
+_ic_chrome="src/components/browser_ui/styles/android/java/res/drawable/ic_chrome.xml"
+[ -f "$_ic_chrome" ] || { echo "FATAL: ic_chrome.xml missing"; exit 1; }
+cat > "$_ic_chrome" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="@macro/default_icon_color">
+  <path
+      android:pathData="M6.75,4.5 L10.01,4.5 L10.01,16.16 L17.25,16.16 L17.25,19.5 L6.75,19.5 Z"
+      android:fillColor="@android:color/white"/>
+</vector>
+EOF
 echo "icons: applied"
 
 # Lumo branding: replace the Chrome/Chromium product-name slot with
