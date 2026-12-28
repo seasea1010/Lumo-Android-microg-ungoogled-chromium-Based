@@ -17,7 +17,7 @@ external-download-manager.patch
 pure-black-theme.patch
 fix-extension-remove-crash.patch
 enable-android-devtools.patch
-# bundle-devtools-ja-locale.patch (159: ja is bundled upstream, patch would corrupt i18n.gni)
+bundle-devtools-ja-locale.patch
 devtools-open-in-new-tab.patch
 extension-new-tab-override.patch
 localize-load-crx.patch
@@ -29,3 +29,5 @@ preinstall-ublock-origin-dev.patch
 restore-password-manager-ui.patch
 fix-extensions-bridge-nullaway.patch
 fix-task-manager-narrow-layout.patch
+localize-settings-strings-ja.patch
+fix-phone-toolbar-extensions-width.patch
