@@ -1,0 +1,32 @@
+subject: Lumo Android: UA-CH "Google Chrome" brand (desktop patch 0013)
+
+Android port of desktop Lumo patch 0013-lumo-ua-chrome-brand.
+Shared code (components/embedder_support/user_agent_utils.cc), so the
+desktop hunk applies as-is: Chromium-branding builds normally carry
+no product brand in the UA-CH brand list, so sites that gate on the
+brand list -- the Chrome Web Store "switch to Chrome" banner is the
+visible one -- treat the browser as not being Chrome. Advertise
+"Google Chrome" paired with the Chromium version, exactly as Chrome
+itself does. Only the brand list changes; the User-Agent string is
+not affected. Default on, no toggle (same as desktop).
+---
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -160,6 +160,16 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
+   std::optional<std::string> brand;
+ #if !BUILDFLAG(CHROMIUM_BRANDING)
+   brand = version_info::GetProductName();
++#else
++  // Lumo: advertise the "Google Chrome" brand in the UA-CH brand
++  // list (desktop Lumo patch 0013). Chromium-branding builds
++  // normally carry no product brand, so sites that gate on the
++  // brand list -- the Chrome Web Store's "switch to Chrome"
++  // banner is the visible one -- treat the browser as not being
++  // Chrome. The brand is paired with the Chromium version,
++  // exactly as in Chrome itself. Only the brand list changes;
++  // the User-Agent string is not affected.
++  brand = "Google Chrome";
+ #endif
+ 
+   std::string brand_version =
