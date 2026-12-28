@@ -1,0 +1,256 @@
+subject: Localize chrome://chrome-urls into Japanese
+
+The page strings are hard-coded English upstream. When the UI language is
+Japanese, headings, the debug-pages toggle and the explanation are shown
+in natural Japanese, with a short description next to each well-known URL
+(debug command URLs say plainly that they crash, hang, quit or restart).
+Other locales keep the upstream English unchanged.
+---
+diff --git a/components/webui/chrome_urls/resources/app.css b/components/webui/chrome_urls/resources/app.css
+index 1bae6e9..fd76be4 100644
+--- a/components/webui/chrome_urls/resources/app.css
++++ b/components/webui/chrome_urls/resources/app.css
+@@ -25,3 +25,15 @@
+ span.bold {
+   font-weight: 700;
+ }
++
++/* Lumo: short Japanese description next to a well-known URL. */
++.url-description {
++  font-size: 0.9em;
++  margin-inline-start: 8px;
++  opacity: 0.75;
++}
++
++li {
++  margin-bottom: 4px;
++  overflow-wrap: anywhere;
++}
+diff --git a/components/webui/chrome_urls/resources/app.html.ts b/components/webui/chrome_urls/resources/app.html.ts
+index 1ea42f5..ff1b7d6 100644
+--- a/components/webui/chrome_urls/resources/app.html.ts
++++ b/components/webui/chrome_urls/resources/app.html.ts
+@@ -9,22 +9,39 @@ import type {ChromeUrlsAppElement} from './app.js';
+ export function getHtml(this: ChromeUrlsAppElement) {
+   // clang-format off
+   return html`
+-<h2>List of Chrome URLs</h2>
++<h2>${this.isJapanese_() ? 'Lumo の内部ページ一覧' : 'List of Chrome URLs'}</h2>
+ <ul>
+   ${this.webuiUrlInfos_.map(info => html`
+     ${this.isChromeUrlsUrl_(info) ?
+-      html`<li><a href="#">chrome://chrome-urls</a></li>` :
++      html`<li><a href="#">chrome://chrome-urls</a>${
++          this.getUrlDescription_(info.url) ?
++              html`<span class="url-description">${
++                  this.getUrlDescription_(info.url)}</span>` :
++              ''}</li>` :
+       html`${info.enabled ?
+-        html`<li><a href="${info.url}">${info.url}</a></li>` :
+-        html`<li>${info.url}</li>`
++        html`<li><a href="${info.url}">${info.url}</a>${
++            this.getUrlDescription_(info.url) ?
++                html`<span class="url-description">${
++                    this.getUrlDescription_(info.url)}</span>` :
++                ''}</li>` :
++        html`<li>${info.url}${
++            this.getUrlDescription_(info.url) ?
++                html`<span class="url-description">${
++                    this.getUrlDescription_(info.url)}</span>` :
++                ''}</li>`
+       }`
+     }`)}
+ </ul>
+ ${this.internalUrlInfos_.length ? html`
+-  <h2 id="internal-debugging-pages">Internal Debugging Page URLs</h2>
++  <h2 id="internal-debugging-pages">${
++      this.isJapanese_() ? '内部デバッグ用ページ' :
++                           'Internal Debugging Page URLs'}</h2>
+   <p id="debug-pages-description">
+-    <span>Internal debugging pages are currently </span>
+-    <span class="bold">${this.getDebugPagesEnabledText_()}</span><span>.</span>
++    ${this.isJapanese_() ?
++        html`<span>内部デバッグ用ページは現在</span>` :
++        html`<span>Internal debugging pages are currently </span>`}
++    <span class="bold">${this.getDebugPagesEnabledText_()}</span>${
++        this.isJapanese_() ? '' : html`<span>.</span>`}
+   </p>
+   <cr-button @click="${this.onToggleDebugPagesClick_}"
+       ?disabled="${this.debugPagesButtonDisabled_}">
+@@ -33,18 +50,33 @@ ${this.internalUrlInfos_.length ? html`
+   <ul>
+     ${this.internalUrlInfos_.map(info => html`
+       ${this.isInternalUiEnabled_(info) ?
+-        html`<li><a href="${info.url}">${info.url}</a></li>` :
+-        html`<li>${info.url}</li>`
++        html`<li><a href="${info.url}">${info.url}</a>${
++            this.getUrlDescription_(info.url) ?
++                html`<span class="url-description">${
++                    this.getUrlDescription_(info.url)}</span>` :
++                ''}</li>` :
++        html`<li>${info.url}${
++            this.getUrlDescription_(info.url) ?
++                html`<span class="url-description">${
++                    this.getUrlDescription_(info.url)}</span>` :
++                ''}</li>`
+       }`)}
+   </ul>` : ''}
+ ${this.commandUrls_.length ? html`
+-  <h2>Command URLs for Debug</h2>
++  <h2>${this.isJapanese_() ? 'デバッグ用コマンド URL' :
++                             'Command URLs for Debug'}</h2>
+   <p>
+-    The following URLs are for debugging purposes only. Because they crash or
++    ${this.isJapanese_() ?
++        '次の URL はデバッグ専用です。レンダラーをクラッシュまたはハングさせるため、リンクはされていません。必要な場合はアドレスバーに入力してください。' :
++        `The following URLs are for debugging purposes only. Because they crash or
+     hang the renderer, they're not linked directly; you can type them into the
+-    address bar if you need them.
++    address bar if you need them.`}
+   </p>
+   <ul>
+-    ${this.commandUrls_.map(url => html`<li>${url}</li>`)}
++    ${this.commandUrls_.map(url => html`<li>${url}${
++        this.getUrlDescription_(url) ?
++            html`<span class="url-description">${
++                this.getUrlDescription_(url)}</span>` :
++            ''}</li>`)}
+   </ul>` : ''}`;
+ }
+diff --git a/components/webui/chrome_urls/resources/app.ts b/components/webui/chrome_urls/resources/app.ts
+index 1fbdbc2..7998a4a 100644
+--- a/components/webui/chrome_urls/resources/app.ts
++++ b/components/webui/chrome_urls/resources/app.ts
+@@ -24,6 +24,88 @@ import type {WebuiUrlInfo} from './chrome_urls.mojom-webui.js';
+ 
+ export const INTERNAL_DEBUG_PAGES_HASH: string = 'internal-debug-pages';
+ 
++// Lumo: this page's strings are hard-coded English upstream. When the UI
++// language is Japanese, show natural Japanese instead, with a short
++// description next to each well-known URL. Other locales keep the
++// upstream English exactly as before.
++const LUMO_URL_DESCRIPTIONS_JA: {[host: string]: string} = {
++  'about': 'この一覧',
++  'accessibility': 'ユーザー補助機能',
++  'app-service-internals': 'アプリサービスの内部状態',
++  'autofill-internals': '自動入力の内部状態',
++  'blob-internals': 'Blob の内部状態',
++  'bluetooth-internals': 'Bluetooth の内部状態',
++  'bookmarks': 'ブックマーク',
++  'browser-switch': 'ブラウザの切り替え',
++  'chrome-urls': 'この一覧',
++  'components': 'コンポーネント',
++  'crashes': 'クラッシュレポート',
++  'credits': 'クレジット',
++  'device-log': 'デバイスのログ',
++  'dino': '恐竜ゲーム',
++  'discards': 'タブの破棄状態',
++  'download-internals': 'ダウンロードの内部状態',
++  'downloads': 'ダウンロード',
++  'extensions': '拡張機能',
++  'extensions-internals': '拡張機能の内部状態',
++  'flags': '試験運用機能（Labs）',
++  'gcm-internals': 'プッシュ通知の内部状態',
++  'gpu': 'GPU の状態',
++  'help': 'Lumo について',
++  'histograms': 'ヒストグラム',
++  'history': '閲覧履歴',
++  'inspect': 'デバイスの検証',
++  'interstitials': '警告ページの確認',
++  'local-state': 'ローカル状態',
++  'management': '管理状態',
++  'media-engagement': 'メディア エンゲージメント',
++  'media-internals': 'メディアの内部状態',
++  'metrics-internals': 'メトリクスの内部状態',
++  'net-export': 'ネットワークログの記録',
++  'net-internals': 'ネットワークの内部状態',
++  'network-errors': 'ネットワークエラー',
++  'newtab': '新しいタブ',
++  'ntp-tiles-internals': '新しいタブのタイルの内部状態',
++  'omnibox': 'アドレスバーの内部状態',
++  'password-manager': 'パスワード マネージャー',
++  'password-manager-internals': 'パスワード マネージャーの内部状態',
++  'policy': 'ポリシー',
++  'prefs-internals': '設定の内部状態',
++  'print': '印刷',
++  'private-aggregation-internals': 'プライベート集計の内部状態',
++  'profile-internals': 'プロファイルの内部状態',
++  'quota-internals': 'ストレージ容量の内部状態',
++  'sandbox': 'サンドボックスの状態',
++  'settings': '設定',
++  'signin-internals': 'ログインの内部状態',
++  'site-engagement': 'サイト エンゲージメント',
++  'suggest-internals': '検索候補の内部状態',
++  'sync-internals': '同期の内部状態',
++  'system': 'システム情報',
++  'tab-search.top-chrome': 'タブ検索',
++  'topics-internals': 'トピックの内部状態',
++  'tracing': 'トレース',
++  'translate-internals': '翻訳の内部状態',
++  'ukm': 'UKM の内部状態',
++  'usb-internals': 'USB の内部状態',
++  'user-actions': 'ユーザー操作の記録',
++  'version': 'バージョン情報',
++  'webrtc-internals': 'WebRTC の内部状態',
++  'webrtc-logs': 'WebRTC のログ',
++  // Debug command URLs: say plainly what they do.
++  'badcastcrash': 'デバッグ専用（クラッシュします）',
++  'crash': 'デバッグ専用（クラッシュします）',
++  'crashdump': 'デバッグ専用（クラッシュします）',
++  'gpuclean': 'デバッグ専用（GPU プロセスを終了します）',
++  'gpucrash': 'デバッグ専用（GPU プロセスがクラッシュします）',
++  'gpuhang': 'デバッグ専用（GPU プロセスがハングします）',
++  'hang': 'デバッグ専用（ハングします）',
++  'kill': 'デバッグ専用（タブを終了します）',
++  'quit': 'デバッグ専用（ブラウザが終了します）',
++  'restart': 'デバッグ専用（ブラウザが再起動します）',
++  'shorthang': 'デバッグ専用（短時間ハングします）',
++};
++
+ export class ChromeUrlsAppElement extends CrLitElement {
+   static get is() {
+     return 'chrome-urls-app';
+@@ -61,6 +143,10 @@ export class ChromeUrlsAppElement extends CrLitElement {
+   override connectedCallback() {
+     super.connectedCallback();
+ 
++    if (this.isJapanese_()) {
++      document.title = 'Lumo の内部ページ一覧';
++    }
++
+     this.onHashChanged_(CrRouter.getInstance().getHash());
+     this.tracker_.add(
+         CrRouter.getInstance(), 'cr-router-hash-changed',
+@@ -144,11 +230,32 @@ export class ChromeUrlsAppElement extends CrLitElement {
+     header.scrollIntoView(true);
+   }
+ 
++  protected isJapanese_(): boolean {
++    return navigator.language.toLowerCase().startsWith('ja');
++  }
++
++  // Short Japanese description for a well-known URL, or '' when there is
++  // none (the URL is then shown on its own, as upstream).
++  protected getUrlDescription_(url: string): string {
++    if (!this.isJapanese_()) {
++      return '';
++    }
++    const host = url.replace(/^[a-z-]+:\/\//, '').split('/')[0]!;
++    return LUMO_URL_DESCRIPTIONS_JA[host] ?? '';
++  }
++
+   protected getDebugPagesEnabledText_(): string {
++    if (this.isJapanese_()) {
++      return this.internalUisEnabled_ ? '有効です' : '無効です';
++    }
+     return this.internalUisEnabled_ ? 'enabled' : 'disabled';
+   }
+ 
+   protected getDebugPagesToggleButtonLabel_(): string {
++    if (this.isJapanese_()) {
++      return this.internalUisEnabled_ ? '内部デバッグ用ページを無効にする' :
++                                        '内部デバッグ用ページを有効にする';
++    }
+     return this.internalUisEnabled_ ? 'Disable internal debugging pages' :
+                                       'Enable internal debugging pages';
+   }
