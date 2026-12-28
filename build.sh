@@ -451,7 +451,42 @@ done
 echo "search URLs: intact"
 
 for _d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-  cp misc/app_icons/mipmap-${_d}/*.png "src/chrome/android/java/res_chromium_base/mipmap-${_d}/"
+  # Only the PNGs listed in chrome/android/BUILD.gn sources; the
+  # monochrome PNG stays in misc/ (themed layer is wired below).
+  cp "misc/app_icons/mipmap-${_d}/app_icon.png" \
+     "misc/app_icons/mipmap-${_d}/layered_app_icon.png" \
+     "misc/app_icons/mipmap-${_d}/layered_app_icon_background.png" \
+     "src/chrome/android/java/res_chromium_base/mipmap-${_d}/"
+done
+# Themed (monochrome) icon: upstream themed_app_icon.xml is the Chromium
+# shape.  Point it at the Lumo foreground bitmap instead; the launcher
+# tints by alpha, so the L shape/placement matches the normal icon.
+_themed="src/chrome/android/java/res_chromium_base/drawable/themed_app_icon.xml"
+[ -f "$_themed" ] || { echo "FATAL: themed_app_icon.xml missing"; exit 1; }
+cat > "$_themed" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@mipmap/layered_app_icon" />
+EOF
+# Foreground wrapper: upstream may inset the foreground; our PNG already
+# carries the exact 2/3 placement, so make the wrapper a plain alias.
+_fg="src/chrome/android/java/res_chromium_base/mipmap-nodpi/layered_app_icon_foreground.xml"
+[ -f "$_fg" ] || { echo "FATAL: layered_app_icon_foreground.xml missing"; exit 1; }
+cat > "$_fg" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@mipmap/layered_app_icon" />
+EOF
+# Round launcher icon: upstream puts the logo on a white background;
+# Lumo matches the Windows icon (navy background) in both variants.
+for _ic in src/chrome/android/java/res_base/drawable/ic_launcher.xml \
+           src/chrome/android/java/res_base/drawable/ic_launcher_round.xml; do
+  [ -f "$_ic" ] || { echo "FATAL: $_ic missing"; exit 1; }
+  sed -i 's|android:drawable="@android:color/white"|android:drawable="@mipmap/layered_app_icon_background"|' "$_ic"
+  grep -q 'layered_app_icon_background' "$_ic" \
+    || { echo "FATAL: navy background not wired in $_ic"; exit 1; }
+  grep -q '<monochrome' "$_ic" \
+    || { echo "FATAL: monochrome layer missing in $_ic"; exit 1; }
 done
 echo "icons: applied"
 
