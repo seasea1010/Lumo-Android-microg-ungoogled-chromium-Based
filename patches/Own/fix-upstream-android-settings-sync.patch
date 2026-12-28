@@ -1,0 +1,111 @@
+subject: Fix upstream Android settings bugs (2026-12-29 audit)
+
+Settings search parent-link cycles no longer recurse forever, re-selected
+recent searches become most recent, cancelling the Safe Browsing
+no-protection confirmation no longer marks the setting locally set, and
+the HTTPS-First variant group visibility is recomputed on every load.
+---
+diff --git a/chrome/browser/safe_browsing/android/java/src/org/chromium/chrome/browser/safe_browsing/settings/SafeBrowsingSettingsFragment.java b/chrome/browser/safe_browsing/android/java/src/org/chromium/chrome/browser/safe_browsing/settings/SafeBrowsingSettingsFragment.java
+index 89dae32..7e7ab76 100644
+--- a/chrome/browser/safe_browsing/android/java/src/org/chromium/chrome/browser/safe_browsing/settings/SafeBrowsingSettingsFragment.java
++++ b/chrome/browser/safe_browsing/android/java/src/org/chromium/chrome/browser/safe_browsing/settings/SafeBrowsingSettingsFragment.java
+@@ -165,8 +165,13 @@ public class SafeBrowsingSettingsFragment extends SafeBrowsingSettingsFragmentBa
+                                                     SafeBrowsingState.NO_SAFE_BROWSING);
+                                     mSafeBrowsingPreference.setCheckedState(
+                                             SafeBrowsingState.NO_SAFE_BROWSING);
++                                    getSafeBrowsingBridge()
++                                            .enableSafeBrowsingSettingSetLocallyPref();
+                                 }
+-                                // No-ops if the user denies.
++                                // No-ops if the user denies. In particular, do not mark
++                                // the setting as locally set: the user changed nothing,
++                                // so a later synced-settings notification must not be
++                                // suppressed by a cancelled confirmation.
+                             })
+                     .show();
+         } else {
+@@ -179,7 +184,11 @@ public class SafeBrowsingSettingsFragment extends SafeBrowsingSettingsFragmentBa
+                                                 12 /* ModuleType.ENHANCED_SAFE_BROWSING_PROMO */)),
+                                 true);
+             }
++            getSafeBrowsingBridge().enableSafeBrowsingSettingSetLocallyPref();
+         }
++        // enableSafeBrowsingSettingSetLocallyPref() is called above, only once the new
++        // state is actually applied (immediately here, or after confirmation for
++        // NO_SAFE_BROWSING).
+         // This function is called when the user manually modifies their safe browsing settings via
+         // the security settings page. This action indicates that the user has seen and interacted
+         // with the notification that informed them of the synced settings.
+@@ -192,7 +201,6 @@ public class SafeBrowsingSettingsFragment extends SafeBrowsingSettingsFragmentBa
+         // By marking the notification as "shown" locally, we differentiate between settings applied
+         // via sync and those directly configured by the user on this device, thus avoiding
+         // redundant or misleading notifications.
+-        getSafeBrowsingBridge().enableSafeBrowsingSettingSetLocallyPref();
+         return true;
+     }
+ 
+diff --git a/chrome/browser/settings/search/java/src/org/chromium/chrome/browser/settings/search/RecentSearchQueue.java b/chrome/browser/settings/search/java/src/org/chromium/chrome/browser/settings/search/RecentSearchQueue.java
+index 5c31994..9d0b7c1 100644
+--- a/chrome/browser/settings/search/java/src/org/chromium/chrome/browser/settings/search/RecentSearchQueue.java
++++ b/chrome/browser/settings/search/java/src/org/chromium/chrome/browser/settings/search/RecentSearchQueue.java
+@@ -41,6 +41,10 @@ public class RecentSearchQueue extends LinkedHashMap<String, SettingsIndexData.E
+     }
+ 
+     private void addInternal(SettingsIndexData.Entry entry) {
++        // LinkedHashMap keeps the original insertion position when an existing key is
++        // re-put, so remove first to make a re-selected entry the most recent one and
++        // keep removeEldestEntry evicting by last use rather than first insertion.
++        remove(entry.key);
+         put(entry.key, entry);
+     }
+ 
+diff --git a/chrome/browser/ssl/android/java/src/org/chromium/chrome/browser/ssl/HttpsFirstModeSettingsFragment.java b/chrome/browser/ssl/android/java/src/org/chromium/chrome/browser/ssl/HttpsFirstModeSettingsFragment.java
+index af95963..e2d206f 100644
+--- a/chrome/browser/ssl/android/java/src/org/chromium/chrome/browser/ssl/HttpsFirstModeSettingsFragment.java
++++ b/chrome/browser/ssl/android/java/src/org/chromium/chrome/browser/ssl/HttpsFirstModeSettingsFragment.java
+@@ -152,10 +152,11 @@ public class HttpsFirstModeSettingsFragment extends ChromeBaseSettingsFragment {
+         mHttpsFirstModeVariantPreference.setEnabled(enabled && !isSettingEnforced());
+         mHttpsFirstModeVariantPreference.setCheckedState(setting);
+ 
+-        // If the setting is force-disabled by policy, don't show the radio group.
+-        if (!shouldShowModeVariantPref(getProfile())) {
+-            mHttpsFirstModeVariantPreference.setVisible(false);
+-        }
++        // If the setting is force-disabled by policy, don't show the radio group. Set
++        // visibility unconditionally so the group reappears if the policy is lifted or
++        // the setting is enabled while this fragment is alive (loadPreferenceState also
++        // runs from onStart).
++        mHttpsFirstModeVariantPreference.setVisible(shouldShowModeVariantPref(getProfile()));
+ 
+         maybeAddEnforcedByAdvancedProtectionWarning();
+     }
+diff --git a/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java b/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
+index 5120c4d..66cfea5 100644
+--- a/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
++++ b/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
+@@ -857,14 +857,24 @@ public class SettingsIndexData {
+     }
+ 
+     private boolean hasSearchablePathToRoot(String fragmentName, String rootFragmentName) {
++        return hasSearchablePathToRoot(fragmentName, rootFragmentName, new HashSet<>());
++    }
++
++    private boolean hasSearchablePathToRoot(
++            String fragmentName, String rootFragmentName, Set<String> visited) {
+         if (fragmentName.equals(rootFragmentName)) return true;
++        // Parent links can form a cycle (e.g. two fragments linking to each other); without
++        // a visited set this recursion never terminates.
++        if (!visited.add(fragmentName)) return false;
+         List<String> parentKeys = mChildFragmentToParentKeys.get(fragmentName);
+         if (parentKeys == null) return false;
+ 
+         for (String parentKey : parentKeys) {
+             Entry parent = mEntries.get(parentKey);
+             if (parent != null && parent.isSearchable) {
+-                if (hasSearchablePathToRoot(parent.parentFragment, rootFragmentName)) return true;
++                if (hasSearchablePathToRoot(parent.parentFragment, rootFragmentName, visited)) {
++                    return true;
++                }
+             }
+         }
+         return false;
