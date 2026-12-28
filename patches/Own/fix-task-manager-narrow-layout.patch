@@ -1,0 +1,199 @@
+subject: Make the task manager readable on phone screens
+
+The internal Android task manager starts with five columns whose weights give
+the task name about 46dp on a phone, so names collapse to one character and
+CPU percentages wrap vertically. On screens narrower than 600dp start with
+task name, memory and CPU only (the rest can be added from the header menu),
+give the task name the largest share of the width in both header and rows,
+trim column padding, and keep numeric cells on a single line.
+---
+diff --git a/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml b/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
+index 9418aeb..8b8cd22 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/layout/task_header.xml
+@@ -12,28 +12,32 @@ found in the LICENSE file.
+     android:divider="@drawable/task_header_divider"
+     android:showDividers="middle"
+     android:orientation="horizontal"
+-    android:padding="16dp">
++    android:padding="12dp">
+ 
+     <!-- TODO(crbug.com/381352682): Make the header items easier to click. -->
+     <TextView
+         android:id="@+id/task_name"
+-        style="@style/TaskManagerHeaderColumn" />
++        style="@style/TaskManagerHeaderColumn"
++        android:layout_weight="2.6" />
+     <TextView
+         android:id="@+id/memory_footprint"
+         style="@style/TaskManagerHeaderColumn"
+-        android:layout_weight="1.6" />
++        android:layout_weight="1.3" />
+     <TextView
+         android:id="@+id/cpu"
+         style="@style/TaskManagerHeaderColumn"
+-        android:layout_weight="0.6" />
++        android:layout_weight="0.8" />
+     <TextView
+         android:id="@+id/network_usage"
+-        style="@style/TaskManagerHeaderColumn" />
++        style="@style/TaskManagerHeaderColumn"
++        android:layout_weight="0.9" />
+     <TextView
+         android:id="@+id/process_id"
+-        style="@style/TaskManagerHeaderColumn" />
++        style="@style/TaskManagerHeaderColumn"
++        android:layout_weight="0.9" />
+     <TextView
+         android:id="@+id/gpu_memory_id"
+-        style="@style/TaskManagerHeaderColumn" />
++        style="@style/TaskManagerHeaderColumn"
++        android:layout_weight="0.9" />
+ 
+ </LinearLayout>
+diff --git a/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml b/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
+index 56a3c8d..79df7c3 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/layout/task_item.xml
+@@ -10,13 +10,13 @@ found in the LICENSE file.
+     android:layout_height="wrap_content"
+     android:background="@color/dialog_selected_item_bg_color_list"
+     android:orientation="horizontal"
+-    android:padding="16dp">
++    android:padding="12dp">
+ 
+     <TextView
+         android:id="@+id/task_name"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1"
++        android:layout_weight="2.6"
+         android:maxLines="1"
+         android:ellipsize="end"
+     />
+@@ -24,36 +24,46 @@ found in the LICENSE file.
+         android:id="@+id/memory_footprint"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1.6"
++        android:layout_weight="1.3"
+         android:paddingStart="@dimen/task_item_column_padding"
++        android:maxLines="1"
++        android:ellipsize="end"
+     />
+     <TextView
+         android:id="@+id/cpu"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="0.6"
++        android:layout_weight="0.8"
+         android:paddingStart="@dimen/task_item_column_padding"
++        android:maxLines="1"
++        android:ellipsize="end"
+     />
+     <TextView
+         android:id="@+id/network_usage"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1"
++        android:layout_weight="0.9"
+         android:paddingStart="@dimen/task_item_column_padding"
++        android:maxLines="1"
++        android:ellipsize="end"
+     />
+     <TextView
+         android:id="@+id/process_id"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1"
++        android:layout_weight="0.9"
+         android:paddingStart="@dimen/task_item_column_padding"
++        android:maxLines="1"
++        android:ellipsize="end"
+     />
+     <TextView
+         android:id="@+id/gpu_memory_id"
+         android:layout_width="0dp"
+         android:layout_height="wrap_content"
+-        android:layout_weight="1"
++        android:layout_weight="0.9"
+         android:paddingStart="@dimen/task_item_column_padding"
++        android:maxLines="1"
++        android:ellipsize="end"
+     />
+ 
+ </LinearLayout>
+diff --git a/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml b/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
+index daaa735..275dcd9 100644
+--- a/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
++++ b/chrome/browser/task_manager/internal/android/java/res/values/dimens.xml
+@@ -14,13 +14,13 @@ found in the LICENSE file.
+     <dimen name="task_manager_search_icon_margin_start">8dp</dimen>
+     <dimen name="task_manager_search_input_margin_start">8dp</dimen>
+     <dimen name="task_manager_chip_margin_end">8dp</dimen>
+-    <dimen name="task_manager_activity_padding">20dp</dimen>
++    <dimen name="task_manager_activity_padding">12dp</dimen>
+     <dimen name="task_manager_kill_button_margin">16dp</dimen>
+     <dimen name="task_header_divider_width">2dp</dimen>
+-    <dimen name="task_header_padding_horizontal">8dp</dimen>
++    <dimen name="task_header_padding_horizontal">4dp</dimen>
+     <dimen name="task_header_padding_vertical">6dp</dimen>
+-    <dimen name="task_header_margin_horizontal">4dp</dimen>
+-    <dimen name="task_item_column_padding">16dp</dimen>
++    <dimen name="task_header_margin_horizontal">2dp</dimen>
++    <dimen name="task_item_column_padding">8dp</dimen>
+     <dimen name="task_item_corner_radius">20dp</dimen>
+     <dimen name="task_item_margin_bottom">4dp</dimen>
+ </resources>
+diff --git a/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java b/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
+index 422cf54..af83f48 100644
+--- a/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
++++ b/chrome/browser/task_manager/internal/android/java/src/org/chromium/chrome/browser/task_manager/ui/TaskManagerActivity.java
+@@ -25,22 +25,37 @@ public class TaskManagerActivity extends ChromeBaseAppCompatActivity {
+     private final PropertyModel mHeaderModel =
+             new PropertyModel(TaskManagerProperties.HEADER_PROPERTY_KEYS);
+     private final ModelList mTasksModel = new ModelList();
+-    private final TaskManagerMediator mMediator =
+-            new TaskManagerMediator(
+-                    REFRESH_TIME_MS,
+-                    mHeaderModel,
+-                    mTasksModel,
+-                    TaskManagerProperties.TASK_NAME,
+-                    TaskManagerProperties.MEMORY_FOOTPRINT,
+-                    TaskManagerProperties.CPU,
+-                    TaskManagerProperties.NETWORK_USAGE,
+-                    TaskManagerProperties.PROCESS_ID);
++    private TaskManagerMediator mMediator;
+     private TaskManagerCoordinator mCoordinator;
+ 
+     @Override
+     protected void onCreate(@Nullable Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
+ 
++        // On narrow (phone portrait) screens five columns crush the task name
++        // to a single character and wrap CPU percentages vertically, so start
++        // with the essential columns only. The remaining columns can still be
++        // added from the header context menu.
++        boolean narrowScreen = getResources().getConfiguration().screenWidthDp < 600;
++        mMediator =
++                narrowScreen
++                        ? new TaskManagerMediator(
++                                REFRESH_TIME_MS,
++                                mHeaderModel,
++                                mTasksModel,
++                                TaskManagerProperties.TASK_NAME,
++                                TaskManagerProperties.MEMORY_FOOTPRINT,
++                                TaskManagerProperties.CPU)
++                        : new TaskManagerMediator(
++                                REFRESH_TIME_MS,
++                                mHeaderModel,
++                                mTasksModel,
++                                TaskManagerProperties.TASK_NAME,
++                                TaskManagerProperties.MEMORY_FOOTPRINT,
++                                TaskManagerProperties.CPU,
++                                TaskManagerProperties.NETWORK_USAGE,
++                                TaskManagerProperties.PROCESS_ID);
++
+         setContentView(R.layout.task_manager_activity);
+         View taskManagerView = findViewById(android.R.id.content);
+ 
