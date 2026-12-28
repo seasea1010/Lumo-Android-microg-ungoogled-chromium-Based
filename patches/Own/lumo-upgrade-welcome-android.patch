@@ -1,0 +1,80 @@
+subject: Add upgrade welcome notice (Android port of desktop 0025)
+
+Existing profiles get a short one-time update notice on the
+first launch after a version change, instead of the full
+first-run welcome flow again; the new version is recorded at
+decision time, like desktop, so it shows once per version. The
+notice can replay the full welcome flow on request. First runs
+(no recorded version) keep the full flow unchanged, and the
+startup-lock wait still applies before anything is shown.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java
+index cf4a958..fbdc88c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java
+@@ -190,6 +190,41 @@ public final class LumoWelcome {
+             }
+             return;
+         }
++        // Lumo upgrade welcome (desktop patch 0025): an existing profile
++        // whose recorded version is older gets a short update notice once,
++        // instead of the full first-run flow again. The current version is
++        // recorded at decision time, like desktop, so the notice is offered
++        // once per version even if the app is closed before it is read.
++        // A profile with no recorded version is a first run and keeps the
++        // full flow below.
++        String shownVersion = prefs(activity).getString(KEY_SHOWN_VERSION, "");
++        if (shownVersion != null && !shownVersion.isEmpty()) {
++            prefs(activity)
++                    .edit()
++                    .putString(KEY_SHOWN_VERSION, currentVersionKey(activity))
++                    .apply();
++            sShowing = true;
++            new androidx.appcompat.app.AlertDialog.Builder(activity)
++                    .setTitle(R.string.lumo_upgrade_welcome_title)
++                    .setMessage(
++                            activity.getString(
++                                    R.string.lumo_upgrade_welcome_message,
++                                    currentVersionKey(activity)))
++                    .setPositiveButton(
++                            R.string.lumo_upgrade_welcome_close,
++                            (dialog, which) -> onDialogClosed())
++                    .setNeutralButton(
++                            R.string.lumo_upgrade_welcome_replay,
++                            (dialog, which) -> {
++                                onDialogClosed();
++                                sShowing = true;
++                                sDialog = new WelcomeDialog(activity);
++                                sDialog.show();
++                            })
++                    .setOnCancelListener(dialog -> onDialogClosed())
++                    .show();
++            return;
++        }
+         sShowing = true;
+         sDialog = new WelcomeDialog(activity);
+         sDialog.show();
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index e46ce60..cb3dc67 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8983,6 +8983,19 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         このタブは非アクティブ化できません
+       </message>
+ 
++      <message name="IDS_LUMO_UPGRADE_WELCOME_TITLE" desc="Title of the one-time upgrade welcome dialog (Android port of desktop patch 0025).">
++        Lumo が更新されました
++      </message>
++      <message name="IDS_LUMO_UPGRADE_WELCOME_MESSAGE" desc="Body of the upgrade welcome dialog; names the new version.">
++        新しいバージョン（<ph name="VERSION">$1<ex>159.0/1</ex></ph>）になりました。設定やタブはそのまま引き継がれています。
++      </message>
++      <message name="IDS_LUMO_UPGRADE_WELCOME_CLOSE" desc="Close button of the upgrade welcome dialog.">
++        閉じる
++      </message>
++      <message name="IDS_LUMO_UPGRADE_WELCOME_REPLAY" desc="Button that replays the full welcome flow from the upgrade dialog.">
++        ウェルカムをもう一度見る
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
