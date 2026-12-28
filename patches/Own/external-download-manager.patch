@@ -32,7 +32,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
  import org.chromium.chrome.browser.profiles.Profile;
  import org.chromium.chrome.browser.tab.Tab;
  import org.chromium.chrome.browser.tab.TabObserver;
-@@ -179,6 +186,43 @@
+@@ -179,6 +186,87 @@
       *
       * @param info Download information about the download.
       */
@@ -53,20 +53,64 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
 +        intent.setDataAndType(
 +                Uri.parse(url.getSpec()),
 +                TextUtils.isEmpty(mimeType) ? "application/octet-stream" : mimeType);
++        intent.addCategory(Intent.CATEGORY_DEFAULT);
 +        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 +        if (referrer != null && referrer.isValid()) {
 +            intent.putExtra(Intent.EXTRA_REFERRER, Uri.parse(referrer.getSpec()));
 +        }
 +
-+        ResolveInfo resolved = context.getPackageManager().resolveActivity(intent, 0);
-+        if (resolved == null
-+                || resolved.activityInfo == null
-+                || context.getPackageName().equals(resolved.activityInfo.packageName)) {
-+            return false;
++        android.content.pm.PackageManager packageManager = context.getPackageManager();
++        java.util.List<ResolveInfo> handlers =
++                packageManager.queryIntentActivities(
++                        intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
++        boolean hasExternalHandler = false;
++        java.util.ArrayList<android.content.ComponentName> ownComponents =
++                new java.util.ArrayList<>();
++        for (ResolveInfo handler : handlers) {
++            if (handler.activityInfo == null) continue;
++            if (context.getPackageName().equals(handler.activityInfo.packageName)) {
++                ownComponents.add(
++                        new android.content.ComponentName(
++                                handler.activityInfo.packageName, handler.activityInfo.name));
++            } else {
++                hasExternalHandler = true;
++            }
++        }
++        if (!hasExternalHandler) return false;
++
++        ResolveInfo resolved = packageManager.resolveActivity(intent, 0);
++        boolean resolvedIsExternalHandler = false;
++        if (resolved != null && resolved.activityInfo != null) {
++            for (ResolveInfo handler : handlers) {
++                if (handler.activityInfo != null
++                        && TextUtils.equals(
++                                handler.activityInfo.packageName,
++                                resolved.activityInfo.packageName)
++                        && TextUtils.equals(
++                                handler.activityInfo.name, resolved.activityInfo.name)
++                        && !context.getPackageName().equals(handler.activityInfo.packageName)) {
++                    resolvedIsExternalHandler = true;
++                    break;
++                }
++            }
 +        }
 +
 +        try {
-+            context.startActivity(intent);
++            if (resolvedIsExternalHandler) {
++                context.startActivity(intent);
++            } else {
++                // No external default (or this browser is the default): offer a
++                // chooser, but exclude this browser so picking it cannot loop
++                // back into the same download.
++                Intent chooser = Intent.createChooser(intent, null);
++                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                if (!ownComponents.isEmpty()) {
++                    chooser.putExtra(
++                            Intent.EXTRA_EXCLUDE_COMPONENTS,
++                            ownComponents.toArray(new android.content.ComponentName[0]));
++                }
++                context.startActivity(chooser);
++            }
 +            return true;
 +        } catch (ActivityNotFoundException | SecurityException e) {
 +            return false;
@@ -79,20 +123,52 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
 diff --git a/chrome/browser/download/android/download_controller.cc b/chrome/browser/download/android/download_controller.cc
 --- a/chrome/browser/download/android/download_controller.cc
 +++ b/chrome/browser/download/android/download_controller.cc
-@@ -419,6 +419,19 @@
+@@ -419,6 +419,51 @@
  }
  
  void DownloadController::OnDownloadStarted(DownloadItem* download_item) {
 +  {
-+    JNIEnv* env = base::android::AttachCurrentThread();
-+    if (Java_DownloadController_maybeOpenWithExternalApp(
-+            env, url::GURLAndroid::FromNativeGURL(env, download_item->GetURL()),
-+            download_item->GetMimeType(),
-+            url::GURLAndroid::FromNativeGURL(
-+                env, download_item->GetReferrerUrl()))) {
-+      ScheduleRemoveDownloadItem(download_item);
-+      download_item->RemoveObserver(this);
-+      return;
++    // Only offer ordinary, user-visible downloads to another app. Internal
++    // downloads must stay here: transient/temporary items (inline PDF),
++    // save-package and offline pages, extension-API and installer downloads
++    // (their callers expect a completion result and a chosen filename),
++    // downloads with a forced path or a Save-As prompt (the user already
++    // picked where the file goes), and anything already interrupted,
++    // blocked, complete, or dangerous (the warning / Safe Browsing scan in
++    // OnDownloadUpdated must not be bypassed, and a blocked download must
++    // not be resurrected in another app). Incognito downloads are never
++    // handed out: the URL and referrer would leak to the other app.
++    BrowserContext* context =
++        content::DownloadItemUtils::GetBrowserContext(download_item);
++    const download::DownloadSource source = download_item->GetDownloadSource();
++    const bool can_offer_externally =
++        context && !context->IsOffTheRecord() &&
++        download_item->GetState() == DownloadItem::IN_PROGRESS &&
++        download_item->GetLastReason() ==
++            download::DOWNLOAD_INTERRUPT_REASON_NONE &&
++        !download_item->IsTransient() && !download_item->IsTemporary() &&
++        !download_item->IsSavePackageDownload() &&
++        !download_item->IsDangerous() && !download_item->IsFromExternalApp() &&
++        download_item->GetTargetDisposition() !=
++            DownloadItem::TARGET_DISPOSITION_PROMPT &&
++        download_item->GetForcedFilePath().empty() &&
++        source != download::DownloadSource::EXTENSION_API &&
++        source != download::DownloadSource::EXTENSION_INSTALLER &&
++        source != download::DownloadSource::INTERNAL_API &&
++        source != download::DownloadSource::OFFLINE_PAGE &&
++        source != download::DownloadSource::DRAG_AND_DROP;
++    if (can_offer_externally) {
++      JNIEnv* env = base::android::AttachCurrentThread();
++      if (Java_DownloadController_maybeOpenWithExternalApp(
++              env,
++              url::GURLAndroid::FromNativeGURL(env, download_item->GetURL()),
++              download_item->GetMimeType(),
++              url::GURLAndroid::FromNativeGURL(
++                  env, download_item->GetReferrerUrl()))) {
++        ScheduleRemoveDownloadItem(download_item);
++        download_item->RemoveObserver(this);
++        return;
++      }
 +    }
 +  }
 +
@@ -209,7 +285,7 @@ diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chro
 +        Download with another app
 +      </message>
 +      <message name="IDS_EXTERNAL_DOWNLOAD_MANAGER_SUMMARY" desc="Summary under that switch. Warns that sign-in cookies are not passed to the other app.">
-+        Offer each download to a download manager app instead of fetching it here. Sign-in cookies are not passed on, so downloads that need an account may fail in the other app.
++        Offer each download to a download manager app instead of fetching it here. Sign-in cookies and request data are not passed on, so downloads that need an account or a form submission may fail in the other app. Private downloads always stay here.
 +      </message>
        <message name="IDS_MENU_DEV_TOOLS" desc="Menu item to show developer tools. [CHAR_LIMIT=27]">
          Developer tools
