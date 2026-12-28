@@ -1,0 +1,1244 @@
+subject: Add Floorp-style Lumo sidebar (Android port of desktop 0037-0039)
+
+Left rail with bookmarks, history, reading list, an embedded web panel
+with editable presets (YouTube, X, ChatGPT, Claude, GitHub, Spotify by
+default), an embedded media panel driven by the current tab's
+MediaSession (play/pause, previous/next, stop, seek), extensions,
+downloads, passwords, tools and settings utilities, and a collapse
+toggle with edge swipe on the rail. Bookmarks, history, reading list,
+downloads, passwords and settings open the stock Chrome screens through
+the existing menu actions. The whole sidebar can be turned off in
+Settings > Appearance > Theme. The web panel is blocked from incognito
+tabs because the embedded WebView shares the normal profile's cookies.
+---
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -15,6 +15,7 @@
+     <item name="foreground_drawable" type="id"/>
+     <item name="fre_pager" type="id"/>
+     <item name="history_page_recycler_view" type="id"/>
++    <item name="lumo_sidebar_controller" type="id"/>
+     <item name="refine_view_id" type="id"/>
+     <item name="tabswitcher_multiple_drawable" type="id"/>
+     <item name="tabswitcher_single_drawable" type="id"/>
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -804,6 +804,7 @@
+   "java/src/org/chromium/chrome/browser/latency_injection/StartupLatencyInjector.java",
+   "java/src/org/chromium/chrome/browser/lens/LensPolicyUtils.java",
+   "java/src/org/chromium/chrome/browser/login/ChromeHttpAuthHandler.java",
++  "java/src/org/chromium/chrome/browser/lumo_sidebar/LumoSidebarController.java",
+   "java/src/org/chromium/chrome/browser/media/AutoPictureInPicturePermissionController.java",
+   "java/src/org/chromium/chrome/browser/media/AutoPictureInPicturePrivacyMaskView.java",
+   "java/src/org/chromium/chrome/browser/media/AutoPictureInPictureTabHelper.java",
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -194,6 +194,7 @@
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+ import org.chromium.chrome.browser.lifecycle.NativeInitObserver;
+ import org.chromium.chrome.browser.locale.LocaleManager;
++import org.chromium.chrome.browser.lumo_sidebar.LumoSidebarController;
+ import org.chromium.chrome.browser.magic_stack.HomeModulesConfigManager;
+ import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
+ import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
+@@ -1822,6 +1823,9 @@
+ 
+         super.onResumeWithNative();
+ 
++        // Lumo sidebar (Android port of desktop patches 0037-0039).
++        LumoSidebarController.attach(this);
++
+         DefaultBrowserPromoUtils.getInstance().maybeRecordDeepLinkOutcome();
+ 
+         if (!isColdStart() && isMainIntentLaunchPostOnResume()) {
+@@ -5681,6 +5685,7 @@
+     @Override
+     @SuppressWarnings("NullAway")
+     public void onDestroyInternal() {
++        LumoSidebarController.detach(this);
+ 
+         if (mPrefChangeRegistrar != null) {
+             mPrefChangeRegistrar.destroy();
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -425,6 +425,18 @@
+ 
+     public static final String PURE_BLACK = "Chrome.Theme.PureBlack";
+ 
++    /** Lumo sidebar (Android port of desktop patches 0037-0039): master switch. */
++    public static final String LUMO_SIDEBAR_ENABLED = "Chrome.LumoSidebar.Enabled";
++
++    /** Lumo sidebar: whether the rail is collapsed to its narrow strip. */
++    public static final String LUMO_SIDEBAR_BAR_COLLAPSED = "Chrome.LumoSidebar.BarCollapsed";
++
++    /** Lumo sidebar: URL currently shown in the web panel. */
++    public static final String LUMO_SIDEBAR_WEB_PANEL_URL = "Chrome.LumoSidebar.WebPanelUrl";
++
++    /** Lumo sidebar: web panel presets as a JSON list of name/url objects. */
++    public static final String LUMO_SIDEBAR_WEB_PANELS = "Chrome.LumoSidebar.WebPanels";
++
+     public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
+     // BACKUP_FLOW_SIGNIN_ACCOUNT_NAME used to be employed for the FRE too, thus the "first_run_"
+     // prefix. The string should NOT be changed without some sort of migration.
+@@ -1201,6 +1213,10 @@
+     static List<String> getKeysInUse() {
+         return Arrays.asList(
+                 PURE_BLACK,
++                LUMO_SIDEBAR_ENABLED,
++                LUMO_SIDEBAR_BAR_COLLAPSED,
++                LUMO_SIDEBAR_WEB_PANEL_URL,
++                LUMO_SIDEBAR_WEB_PANELS,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
+                 AI_ASSISTANT_ANALYZE_ATTACHMENT_AVAILABILITY,
+diff --git a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+--- a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+@@ -12,4 +12,8 @@
+         android:key="pure_black"
+         android:title="@string/pure_black_title"
+         android:summary="@string/pure_black_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_sidebar"
++        android:title="@string/lumo_sidebar_title"
++        android:summary="@string/lumo_sidebar_summary" />
+ </PreferenceScreen>
+\ No newline at end of file
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+@@ -110,6 +110,22 @@
+                     });
+         }
+ 
++        ChromeSwitchPreference lumoSidebar =
++                (ChromeSwitchPreference) findPreference("lumo_sidebar");
++        if (lumoSidebar != null) {
++            lumoSidebar.setChecked(
++                    ChromeSharedPreferences.getInstance()
++                            .readBoolean(ChromePreferenceKeys.LUMO_SIDEBAR_ENABLED, true));
++            lumoSidebar.setOnPreferenceChangeListener(
++                    (preference, newValue) -> {
++                        ChromeSharedPreferences.getInstance()
++                                .writeBoolean(
++                                        ChromePreferenceKeys.LUMO_SIDEBAR_ENABLED,
++                                        (boolean) newValue);
++                        return true;
++                    });
++        }
++
+         if (ChromeFeatureList.isEnabled(
+                 ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)) {
+             WebContentsDarkModeMessageController.notifyEventSettingsOpened(getProfile());
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -1265,6 +1265,108 @@
+       <message name="IDS_PURE_BLACK_SUMMARY" desc="Summary under the Pure black switch explaining what it does and why.">
+         Use true black instead of dark grey in dark mode. Saves power on OLED screens, where black pixels are switched off.
+       </message>
++      <message name="IDS_LUMO_SIDEBAR_TITLE" desc="Title of the Lumo sidebar switch in Appearance - Theme.">
++        サイドバー
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_SUMMARY" desc="Summary under the Lumo sidebar switch.">
++        左端に縦バーを表示し、ブックマーク・履歴・リーディングリスト・ウェブパネル・メディアパネルを開けるようにします。
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_BOOKMARKS" desc="Lumo sidebar rail button that opens bookmarks.">
++        ブックマーク
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_HISTORY" desc="Lumo sidebar rail button that opens history.">
++        履歴
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_READING_LIST" desc="Lumo sidebar rail button that opens the reading list.">
++        リーディングリスト
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_WEB_PANEL" desc="Lumo sidebar rail button that opens the web panel.">
++        ウェブパネル
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_TITLE" desc="Title of the Lumo sidebar web panel.">
++        ウェブパネル
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_MEDIA" desc="Lumo sidebar rail button that opens the media panel.">
++        メディア
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_MEDIA_TITLE" desc="Title of the Lumo sidebar media panel.">
++        メディア
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_ADD_WEB_PANEL" desc="Lumo sidebar rail button that starts adding a web panel.">
++        追加
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_EXTENSIONS" desc="Lumo sidebar button that opens the extensions page.">
++        拡張機能
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_DOWNLOADS" desc="Lumo sidebar button that opens downloads.">
++        ダウンロード
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_PASSWORDS" desc="Lumo sidebar button that opens the password manager.">
++        パスワード
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_TOOLS" desc="Lumo sidebar button that opens the tools panel.">
++        ツール
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_SETTINGS" desc="Lumo sidebar button that opens settings.">
++        設定
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_COLLAPSE" desc="Tooltip of the button that collapses the Lumo sidebar rail.">
++        サイドバーを折りたたむ
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_EXPAND" desc="Tooltip of the button that expands the Lumo sidebar rail.">
++        サイドバーを展開する
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_CLOSE" desc="Button that closes the Lumo sidebar panel.">
++        閉じる
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_URL_HINT" desc="Placeholder of the URL field in the Lumo sidebar web panel.">
++        開きたいサイトの URL を入力して Enter
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_EMPTY" desc="Empty-state text of the Lumo sidebar web panel.">
++        URL が設定されていません。上の欄に URL を入力して Enter を押すと、そのサイトをこのパネルで開きます。
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_INCOGNITO" desc="Text shown in the Lumo sidebar web panel from an incognito tab.">
++        シークレットタブではウェブパネルを使えません。通常タブで開いてください。
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_ADD_PANEL" desc="Button that saves the current URL as a sidebar web panel preset.">
++        パネルに追加
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_REMOVE_PANEL" desc="Button that removes the current URL from the sidebar web panel presets.">
++        パネルを削除
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_BACK" desc="Back button in the Lumo sidebar web panel.">
++        戻る
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_RELOAD" desc="Reload button in the Lumo sidebar web panel.">
++        再読み込み
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_OPEN_IN_TAB" desc="Button that opens the web panel page in the current tab.">
++        タブで開く
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_VERSION" desc="Lumo sidebar tools button that opens the version page.">
++        バージョン情報
++      </message>
++      <message name="IDS_LUMO_SIDEBAR_FLAGS" desc="Lumo sidebar tools button that opens the flags page.">
++        フラグ
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_EMPTY" desc="Text shown in the Lumo sidebar media panel when no media is playing.">
++        再生中のメディアはありません。動画や音楽を再生すると、ここで操作できます。
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_PLAY" desc="Play button in the Lumo sidebar media panel.">
++        再生
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_PAUSE" desc="Pause button in the Lumo sidebar media panel.">
++        一時停止
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_PREVIOUS" desc="Previous track button in the Lumo sidebar media panel.">
++        前へ
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_NEXT" desc="Next track button in the Lumo sidebar media panel.">
++        次へ
++      </message>
++      <message name="IDS_LUMO_MEDIA_PANEL_STOP" desc="Stop button in the Lumo sidebar media panel.">
++        停止
++      </message>
+       <message name="IDS_THEME_SETTINGS" desc="Title for the Theme settings. [CHAR_LIMIT=32]">
+         Theme
+       </message>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo_sidebar/LumoSidebarController.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo_sidebar/LumoSidebarController.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo_sidebar/LumoSidebarController.java
+@@ -0,0 +1,991 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo_sidebar;
++
++import android.content.Context;
++import android.content.res.Configuration;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.media.AudioManager;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.text.TextUtils;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.inputmethod.EditorInfo;
++import android.webkit.CookieManager;
++import android.webkit.WebChromeClient;
++import android.webkit.WebSettings;
++import android.webkit.WebView;
++import android.webkit.WebViewClient;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.ChromeTabbedActivity;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.content_public.browser.MediaSession;
++import org.chromium.content_public.browser.MediaSessionObserver;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.media_session.mojom.MediaSession.SuspendType;
++import org.chromium.services.media_session.MediaImage;
++import org.chromium.services.media_session.MediaMetadata;
++import org.chromium.services.media_session.MediaPosition;
++import org.chromium.ui.base.PageTransition;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * Floorp-style sidebar for Lumo Android (port of desktop Lumo patches 0037-0039).
++ *
++ * <p>Desktop shows a vertical icon bar at the left edge of the window, docks the side panel on
++ * the left, and offers bookmarks / history / reading list entries, web panels with editable
++ * presets, a media panel, and downloads / passwords / tools / settings utilities, plus a
++ * collapse toggle. Android has no docked side panel, so the same entries live in a left rail
++ * with a drawer panel next to it: web and media panels are embedded in the drawer, while
++ * bookmarks / history / reading list / downloads / passwords / settings open the stock Chrome
++ * screens through the same menu actions the app menu uses, so nothing is reimplemented or
++ * faked. The rail can be collapsed to a narrow strip, expanded again by tapping or swiping it,
++ * and the whole sidebar can be turned off in Settings &gt; Appearance &gt; Theme.
++ */
++@NullMarked
++public class LumoSidebarController {
++    private static final String ROOT_TAG = "lumo_sidebar_root";
++    private static final String SCRIM_TAG = "lumo_sidebar_scrim";
++
++    private static final int PANEL_NONE = 0;
++    private static final int PANEL_WEB = 1;
++    private static final int PANEL_MEDIA = 2;
++    private static final int PANEL_TOOLS = 3;
++
++    /** Default web panels, matching desktop patch 0037. */
++    private static final String[][] DEFAULT_WEB_PANELS = {
++        {"YouTube", "https://www.youtube.com/"},
++        {"X", "https://x.com/"},
++        {"ChatGPT", "https://chatgpt.com/"},
++        {"Claude", "https://claude.ai/"},
++        {"GitHub", "https://github.com/"},
++        {"Spotify", "https://open.spotify.com/"},
++    };
++
++    private final ChromeTabbedActivity mActivity;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++
++    private @Nullable LinearLayout mRoot;
++    private @Nullable View mScrim;
++    private @Nullable LinearLayout mRail;
++    private @Nullable LinearLayout mRailButtons;
++    private @Nullable Button mCollapseButton;
++    private @Nullable FrameLayout mPanelContainer;
++    private @Nullable LinearLayout mWebPanel;
++    private @Nullable LinearLayout mMediaPanel;
++    private @Nullable LinearLayout mToolsPanel;
++    private @Nullable EditText mUrlField;
++    private @Nullable Button mAddRemoveButton;
++    private @Nullable TextView mWebEmptyLabel;
++    private @Nullable WebView mWebView;
++    private @Nullable TextView mMediaTitle;
++    private @Nullable TextView mMediaSubtitle;
++    private @Nullable TextView mMediaEmptyLabel;
++    private @Nullable Button mPlayPauseButton;
++    private @Nullable SeekBar mSeekBar;
++    private @Nullable TextView mPositionLabel;
++    private @Nullable MediaSession mMediaSession;
++    private @Nullable MediaSessionObserver mMediaObserver;
++    private @Nullable WebContents mObservedWebContents;
++
++    private int mOpenPanel = PANEL_NONE;
++    private boolean mMediaControllable;
++    private boolean mMediaPaused = true;
++    private @Nullable MediaPosition mMediaPosition;
++    private boolean mSeeking;
++
++    private final Runnable mMediaTicker =
++            new Runnable() {
++                @Override
++                public void run() {
++                    updateMediaPositionUi();
++                    if (mOpenPanel == PANEL_MEDIA) mHandler.postDelayed(this, 500);
++                }
++            };
++
++    private LumoSidebarController(ChromeTabbedActivity activity) {
++        mActivity = activity;
++    }
++
++    public static boolean isEnabled() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_SIDEBAR_ENABLED, true);
++    }
++
++    /** Attaches the sidebar to the activity, or refreshes it if already attached. */
++    public static void attach(ChromeTabbedActivity activity) {
++        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
++        View existing = decor.findViewWithTag(ROOT_TAG);
++        if (existing != null && existing.getTag(R.id.lumo_sidebar_controller) instanceof
++                LumoSidebarController controller) {
++            controller.refresh();
++            return;
++        }
++        if (!isEnabled()) return;
++        LumoSidebarController controller = new LumoSidebarController(activity);
++        controller.build(decor);
++    }
++
++    /** Removes the sidebar from the activity and releases the web panel and observers. */
++    public static void detach(ChromeTabbedActivity activity) {
++        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
++        View existing = decor.findViewWithTag(ROOT_TAG);
++        if (existing != null && existing.getTag(R.id.lumo_sidebar_controller) instanceof
++                LumoSidebarController controller) {
++            controller.destroy(decor);
++        }
++        View scrim = decor.findViewWithTag(SCRIM_TAG);
++        if (scrim != null) decor.removeView(scrim);
++    }
++
++    private void destroy(ViewGroup decor) {
++        mHandler.removeCallbacks(mMediaTicker);
++        stopObservingMedia();
++        if (mWebView != null) {
++            mWebView.stopLoading();
++            mWebView.destroy();
++            mWebView = null;
++        }
++        if (mRoot != null) decor.removeView(mRoot);
++        if (mScrim != null) decor.removeView(mScrim);
++        mRoot = null;
++        mScrim = null;
++    }
++
++    private void refresh() {
++        if (!isEnabled()) {
++            detach(mActivity);
++            return;
++        }
++        rebuildRailButtons();
++        applyCollapsedState();
++    }
++
++    private boolean isNightMode() {
++        int mode = mActivity.getResources().getConfiguration().uiMode
++                & Configuration.UI_MODE_NIGHT_MASK;
++        return mode == Configuration.UI_MODE_NIGHT_YES;
++    }
++
++    private int dp(int value) {
++        return Math.round(
++                TypedValue.applyDimension(
++                        TypedValue.COMPLEX_UNIT_DIP,
++                        value,
++                        mActivity.getResources().getDisplayMetrics()));
++    }
++
++    private int backgroundColor() {
++        return isNightMode() ? Color.rgb(0x20, 0x21, 0x24) : Color.rgb(0xF8, 0xF9, 0xFA);
++    }
++
++    private int panelColor() {
++        return isNightMode() ? Color.rgb(0x29, 0x2A, 0x2D) : Color.WHITE;
++    }
++
++    private int textColor() {
++        return isNightMode() ? Color.rgb(0xE8, 0xEA, 0xED) : Color.rgb(0x20, 0x21, 0x24);
++    }
++
++    private int secondaryTextColor() {
++        return isNightMode() ? Color.rgb(0x9A, 0xA0, 0xA6) : Color.rgb(0x5F, 0x63, 0x68);
++    }
++
++    private void build(ViewGroup decor) {
++        mScrim = new View(mActivity);
++        mScrim.setTag(SCRIM_TAG);
++        mScrim.setBackgroundColor(Color.argb(0x66, 0, 0, 0));
++        mScrim.setVisibility(View.GONE);
++        mScrim.setOnClickListener(v -> closePanel());
++        decor.addView(
++                mScrim,
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT));
++
++        mRoot = new LinearLayout(mActivity);
++        mRoot.setTag(ROOT_TAG);
++        mRoot.setTag(R.id.lumo_sidebar_controller, this);
++        mRoot.setOrientation(LinearLayout.HORIZONTAL);
++        mRoot.setElevation(dp(8));
++
++        mRail = new LinearLayout(mActivity);
++        mRail.setOrientation(LinearLayout.VERTICAL);
++        mRail.setBackgroundColor(backgroundColor());
++        mRail.setPadding(dp(4), dp(8), dp(4), dp(8));
++
++        ScrollView scroll = new ScrollView(mActivity);
++        scroll.setVerticalScrollBarEnabled(false);
++        mRailButtons = new LinearLayout(mActivity);
++        mRailButtons.setOrientation(LinearLayout.VERTICAL);
++        scroll.addView(
++                mRailButtons,
++                new ScrollView.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT));
++        mRail.addView(
++                scroll,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++
++        mCollapseButton = makeRailButton("", v -> toggleCollapsed());
++        mRail.addView(mCollapseButton);
++        mRoot.addView(
++                mRail,
++                new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT));
++
++        mPanelContainer = new FrameLayout(mActivity);
++        mPanelContainer.setBackgroundColor(panelColor());
++        mPanelContainer.setVisibility(View.GONE);
++        mWebPanel = buildWebPanel();
++        mMediaPanel = buildMediaPanel();
++        mToolsPanel = buildToolsPanel();
++        mPanelContainer.addView(mWebPanel);
++        mPanelContainer.addView(mMediaPanel);
++        mPanelContainer.addView(mToolsPanel);
++        int screenWidth = mActivity.getResources().getDisplayMetrics().widthPixels;
++        int panelWidth = Math.min(dp(340), (int) (screenWidth * 0.82f));
++        mRoot.addView(
++                mPanelContainer,
++                new LinearLayout.LayoutParams(panelWidth, ViewGroup.LayoutParams.MATCH_PARENT));
++
++        FrameLayout.LayoutParams rootParams =
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        Gravity.START);
++        // Keep the stock toolbar (back / home / omnibox) uncovered; the rail and
++        // drawer sit below it, like a docked panel under the toolbar.
++        rootParams.topMargin = dp(56);
++        decor.addView(mRoot, rootParams);
++
++        // Edge swipe on the rail itself: swipe right expands / opens, swipe left collapses.
++        mRail.setOnTouchListener(
++                new View.OnTouchListener() {
++                    private float mDownX;
++
++                    @Override
++                    public boolean onTouch(View v, MotionEvent event) {
++                        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
++                            mDownX = event.getX();
++                        } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
++                            float delta = event.getX() - mDownX;
++                            if (delta > dp(32) && isCollapsed()) {
++                                setCollapsed(false);
++                                return true;
++                            }
++                            if (delta < -dp(32) && !isCollapsed()) {
++                                closePanel();
++                                setCollapsed(true);
++                                return true;
++                            }
++                        }
++                        return false;
++                    }
++                });
++
++        rebuildRailButtons();
++        applyCollapsedState();
++    }
++
++    private Button makeRailButton(String label, View.OnClickListener listener) {
++        Button button = new Button(mActivity);
++        button.setText(label);
++        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
++        button.setTextColor(textColor());
++        button.setAllCaps(false);
++        button.setBackgroundColor(Color.TRANSPARENT);
++        button.setContentDescription(label);
++        button.setPadding(dp(2), dp(6), dp(2), dp(6));
++        button.setMinHeight(dp(48));
++        button.setOnClickListener(listener);
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT);
++        params.bottomMargin = dp(2);
++        button.setLayoutParams(params);
++        return button;
++    }
++
++    private TextView makeSeparator() {
++        TextView separator = new TextView(mActivity);
++        separator.setBackgroundColor(isNightMode() ? Color.rgb(0x3C, 0x40, 0x43)
++                : Color.rgb(0xDA, 0xDC, 0xE0));
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
++        params.topMargin = dp(6);
++        params.bottomMargin = dp(6);
++        separator.setLayoutParams(params);
++        return separator;
++    }
++
++    private void rebuildRailButtons() {
++        if (mRailButtons == null) return;
++        mRailButtons.removeAllViews();
++        Context context = mActivity;
++
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_bookmarks),
++                v -> openMenuAction(R.id.all_bookmarks_menu_id)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_history),
++                v -> openMenuAction(R.id.open_history_menu_id)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_reading_list),
++                v -> openMenuAction(R.id.show_reading_list_menu_id)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_web_panel),
++                v -> togglePanel(PANEL_WEB)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_media),
++                v -> togglePanel(PANEL_MEDIA)));
++
++        mRailButtons.addView(makeSeparator());
++
++        for (String[] panel : readWebPanels()) {
++            String name = panel[0];
++            String url = panel[1];
++            Button preset = makeRailButton(initials(name), v -> showWebPanel(url));
++            preset.setContentDescription(name);
++            preset.setOnLongClickListener(
++                    v -> {
++                        Toast.makeText(mActivity, name, Toast.LENGTH_SHORT).show();
++                        return true;
++                    });
++            mRailButtons.addView(preset);
++        }
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_add_web_panel),
++                v -> {
++                    togglePanel(PANEL_WEB);
++                    if (mUrlField != null) {
++                        mUrlField.setText("");
++                        mUrlField.requestFocus();
++                    }
++                }));
++
++        mRailButtons.addView(makeSeparator());
++
++        // Desktop lists extension side panels here. Android extensions have no side panel
++        // surface, so this opens the stock extensions page instead of faking a panel.
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_extensions),
++                v -> openInCurrentTab("chrome://extensions/")));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_downloads),
++                v -> openMenuAction(R.id.downloads_menu_id)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_passwords),
++                v -> openMenuAction(R.id.google_password_manager_menu_id)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_tools),
++                v -> togglePanel(PANEL_TOOLS)));
++        mRailButtons.addView(makeRailButton(
++                context.getString(R.string.lumo_sidebar_settings),
++                v -> openMenuAction(R.id.preferences_id)));
++    }
++
++    private static String initials(String name) {
++        String trimmed = name.trim();
++        if (trimmed.length() >= 2) return trimmed.substring(0, 2);
++        return trimmed.isEmpty() ? "?" : trimmed;
++    }
++
++    private void openMenuAction(int menuId) {
++        closePanel();
++        mActivity.onMenuOrKeyboardAction(menuId, false, null, null);
++    }
++
++    private void openInCurrentTab(String url) {
++        closePanel();
++        Tab tab = mActivity.getActivityTab();
++        if (tab != null) {
++            tab.loadUrl(new LoadUrlParams(url, PageTransition.LINK));
++        }
++    }
++
++    private boolean isCollapsed() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_SIDEBAR_BAR_COLLAPSED, false);
++    }
++
++    private void setCollapsed(boolean collapsed) {
++        ChromeSharedPreferences.getInstance()
++                .writeBoolean(ChromePreferenceKeys.LUMO_SIDEBAR_BAR_COLLAPSED, collapsed);
++        applyCollapsedState();
++    }
++
++    private void toggleCollapsed() {
++        setCollapsed(!isCollapsed());
++    }
++
++    private void applyCollapsedState() {
++        if (mRail == null || mCollapseButton == null) return;
++        boolean collapsed = isCollapsed();
++        ViewGroup.LayoutParams params = mRail.getLayoutParams();
++        params.width = collapsed ? dp(24) : dp(64);
++        mRail.setLayoutParams(params);
++        if (mRailButtons != null) {
++            mRailButtons.setVisibility(collapsed ? View.GONE : View.VISIBLE);
++        }
++        mCollapseButton.setText(collapsed ? "›" : "‹");
++        mCollapseButton.setContentDescription(
++                mActivity.getString(
++                        collapsed
++                                ? R.string.lumo_sidebar_expand
++                                : R.string.lumo_sidebar_collapse));
++        if (collapsed) closePanel();
++    }
++
++    private void togglePanel(int panel) {
++        if (mOpenPanel == panel) {
++            closePanel();
++        } else {
++            openPanel(panel);
++        }
++    }
++
++    private void openPanel(int panel) {
++        mOpenPanel = panel;
++        if (isCollapsed()) setCollapsed(false);
++        if (mPanelContainer != null) mPanelContainer.setVisibility(View.VISIBLE);
++        if (mScrim != null) mScrim.setVisibility(View.VISIBLE);
++        if (mWebPanel != null) mWebPanel.setVisibility(panel == PANEL_WEB ? View.VISIBLE
++                : View.GONE);
++        if (mMediaPanel != null) mMediaPanel.setVisibility(panel == PANEL_MEDIA
++                ? View.VISIBLE : View.GONE);
++        if (mToolsPanel != null) mToolsPanel.setVisibility(panel == PANEL_TOOLS
++                ? View.VISIBLE : View.GONE);
++        if (panel == PANEL_WEB) refreshWebPanel();
++        if (panel == PANEL_MEDIA) startMediaPanel();
++        if (panel != PANEL_MEDIA) stopMediaPanel();
++    }
++
++    private void closePanel() {
++        mOpenPanel = PANEL_NONE;
++        if (mPanelContainer != null) mPanelContainer.setVisibility(View.GONE);
++        if (mScrim != null) mScrim.setVisibility(View.GONE);
++        stopMediaPanel();
++    }
++
++    private LinearLayout buildPanelRoot(String title) {
++        LinearLayout root = new LinearLayout(mActivity);
++        root.setOrientation(LinearLayout.VERTICAL);
++        root.setPadding(dp(12), dp(12), dp(12), dp(12));
++        LinearLayout header = new LinearLayout(mActivity);
++        header.setOrientation(LinearLayout.HORIZONTAL);
++        header.setGravity(Gravity.CENTER_VERTICAL);
++        TextView titleView = new TextView(mActivity);
++        titleView.setText(title);
++        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        titleView.setTypeface(Typeface.DEFAULT_BOLD);
++        titleView.setTextColor(textColor());
++        header.addView(
++                titleView,
++                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        Button close = new Button(mActivity);
++        close.setText("×");
++        close.setTextColor(textColor());
++        close.setBackgroundColor(Color.TRANSPARENT);
++        close.setContentDescription(mActivity.getString(R.string.lumo_sidebar_close));
++        close.setOnClickListener(v -> closePanel());
++        header.addView(close);
++        root.addView(header);
++        return root;
++    }
++
++    // ---- Web panel (desktop 0038) ----
++
++    private LinearLayout buildWebPanel() {
++        LinearLayout root = buildPanelRoot(
++                mActivity.getString(R.string.lumo_sidebar_web_panel_title));
++
++        mUrlField = new EditText(mActivity);
++        mUrlField.setHint(R.string.lumo_sidebar_web_panel_url_hint);
++        mUrlField.setSingleLine(true);
++        mUrlField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++        mUrlField.setTextColor(textColor());
++        mUrlField.setHintTextColor(secondaryTextColor());
++        mUrlField.setImeOptions(EditorInfo.IME_ACTION_GO);
++        mUrlField.setOnEditorActionListener(
++                (v, actionId, event) -> {
++                    if (actionId == EditorInfo.IME_ACTION_GO
++                            || (event != null
++                                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
++                                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
++                        commitUrlField();
++                        return true;
++                    }
++                    return false;
++                });
++        root.addView(mUrlField);
++
++        LinearLayout actions = new LinearLayout(mActivity);
++        actions.setOrientation(LinearLayout.HORIZONTAL);
++        mAddRemoveButton = makePanelButton("", v -> onAddOrRemovePressed());
++        actions.addView(mAddRemoveButton);
++        actions.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_back),
++                v -> {
++                    if (mWebView != null && mWebView.canGoBack()) mWebView.goBack();
++                }));
++        actions.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_reload),
++                v -> {
++                    if (mWebView != null) mWebView.reload();
++                }));
++        actions.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_open_in_tab),
++                v -> {
++                    String url = currentWebPanelUrl();
++                    if (!url.isEmpty()) openInCurrentTab(url);
++                }));
++        root.addView(actions);
++
++        mWebEmptyLabel = new TextView(mActivity);
++        mWebEmptyLabel.setText(R.string.lumo_sidebar_web_panel_empty);
++        mWebEmptyLabel.setTextColor(secondaryTextColor());
++        mWebEmptyLabel.setPadding(0, dp(16), 0, dp(16));
++        root.addView(mWebEmptyLabel);
++
++        mWebView = new WebView(mActivity);
++        WebSettings settings = mWebView.getSettings();
++        settings.setJavaScriptEnabled(true);
++        settings.setDomStorageEnabled(true);
++        settings.setLoadWithOverviewMode(true);
++        settings.setUseWideViewPort(true);
++        settings.setSupportZoom(true);
++        settings.setBuiltInZoomControls(true);
++        settings.setDisplayZoomControls(false);
++        CookieManager.getInstance().setAcceptCookie(true);
++        CookieManager.getInstance().setAcceptThirdPartyCookies(mWebView, true);
++        mWebView.setWebChromeClient(new WebChromeClient());
++        mWebView.setWebViewClient(
++                new WebViewClient() {
++                    @Override
++                    public void onPageFinished(WebView view, String url) {
++                        if (url != null) {
++                            ChromeSharedPreferences.getInstance()
++                                    .writeString(
++                                            ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANEL_URL,
++                                            url);
++                            if (mUrlField != null && !mUrlField.hasFocus()) {
++                                mUrlField.setText(url);
++                            }
++                            refreshAddRemoveButton(url);
++                        }
++                    }
++                });
++        root.addView(
++                mWebView,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++        return root;
++    }
++
++    private Button makePanelButton(String label, View.OnClickListener listener) {
++        Button button = new Button(mActivity);
++        button.setText(label);
++        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        button.setTextColor(textColor());
++        button.setAllCaps(false);
++        button.setBackgroundColor(Color.TRANSPARENT);
++        button.setContentDescription(label);
++        button.setOnClickListener(listener);
++        return button;
++    }
++
++    private String currentWebPanelUrl() {
++        if (mWebView != null && mWebView.getUrl() != null) return mWebView.getUrl();
++        return ChromeSharedPreferences.getInstance()
++                .readString(ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANEL_URL, "");
++    }
++
++    private void showWebPanel(String url) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANEL_URL, url);
++        openPanel(PANEL_WEB);
++    }
++
++    private void refreshWebPanel() {
++        Tab tab = mActivity.getActivityTab();
++        boolean incognito = tab != null && tab.isIncognito();
++        String url = ChromeSharedPreferences.getInstance()
++                .readString(ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANEL_URL, "");
++        if (mUrlField != null) mUrlField.setText(url);
++        if (incognito) {
++            // The embedded WebView shares the normal profile's cookies, so loading it from
++            // an incognito tab would leak that activity into the normal profile.
++            if (mWebEmptyLabel != null) {
++                mWebEmptyLabel.setText(R.string.lumo_sidebar_web_panel_incognito);
++                mWebEmptyLabel.setVisibility(View.VISIBLE);
++            }
++            if (mWebView != null) mWebView.setVisibility(View.GONE);
++            refreshAddRemoveButton(url);
++            return;
++        }
++        if (mWebView != null) mWebView.setVisibility(View.VISIBLE);
++        if (mWebEmptyLabel != null) {
++            mWebEmptyLabel.setText(R.string.lumo_sidebar_web_panel_empty);
++            mWebEmptyLabel.setVisibility(url.isEmpty() ? View.VISIBLE : View.GONE);
++        }
++        if (!url.isEmpty() && mWebView != null && !url.equals(mWebView.getUrl())) {
++            mWebView.loadUrl(url);
++        }
++        refreshAddRemoveButton(url);
++    }
++
++    private void commitUrlField() {
++        if (mUrlField == null) return;
++        String typed = mUrlField.getText().toString().trim();
++        if (typed.isEmpty()) return;
++        String url = typed.contains("://") ? typed : "https://" + typed;
++        showWebPanel(url);
++    }
++
++    private boolean isPreset(String url) {
++        for (String[] panel : readWebPanels()) {
++            if (panel[1].equals(url)) return true;
++        }
++        return false;
++    }
++
++    private void refreshAddRemoveButton(String url) {
++        if (mAddRemoveButton == null) return;
++        mAddRemoveButton.setText(
++                mActivity.getString(
++                        isPreset(url)
++                                ? R.string.lumo_sidebar_remove_panel
++                                : R.string.lumo_sidebar_add_panel));
++    }
++
++    private void onAddOrRemovePressed() {
++        String url = currentWebPanelUrl();
++        if (url.isEmpty()) return;
++        List<String[]> panels = readWebPanels();
++        if (isPreset(url)) {
++            panels.removeIf(panel -> panel[1].equals(url));
++        } else {
++            String name = url;
++            if (mWebView != null && !TextUtils.isEmpty(mWebView.getTitle())) {
++                name = String.valueOf(mWebView.getTitle());
++            }
++            panels.add(new String[] {name, url});
++        }
++        writeWebPanels(panels);
++        rebuildRailButtons();
++        refreshAddRemoveButton(url);
++    }
++
++    private List<String[]> readWebPanels() {
++        String stored = ChromeSharedPreferences.getInstance()
++                .readString(ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANELS, "");
++        List<String[]> panels = new ArrayList<>();
++        if (stored.isEmpty()) {
++            for (String[] panel : DEFAULT_WEB_PANELS) panels.add(panel.clone());
++            return panels;
++        }
++        try {
++            JSONArray array = new JSONArray(stored);
++            for (int i = 0; i < array.length(); i++) {
++                JSONObject object = array.getJSONObject(i);
++                panels.add(new String[] {object.optString("name"), object.optString("url")});
++            }
++        } catch (JSONException e) {
++            for (String[] panel : DEFAULT_WEB_PANELS) panels.add(panel.clone());
++        }
++        return panels;
++    }
++
++    private void writeWebPanels(List<String[]> panels) {
++        JSONArray array = new JSONArray();
++        for (String[] panel : panels) {
++            JSONObject object = new JSONObject();
++            try {
++                object.put("name", panel[0]);
++                object.put("url", panel[1]);
++            } catch (JSONException ignored) {
++                // Names and URLs are plain strings; this cannot fail in practice.
++            }
++            array.put(object);
++        }
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_SIDEBAR_WEB_PANELS, array.toString());
++    }
++
++    // ---- Media panel (desktop 0039) ----
++
++    private LinearLayout buildMediaPanel() {
++        LinearLayout root = buildPanelRoot(
++                mActivity.getString(R.string.lumo_sidebar_media_title));
++
++        mMediaEmptyLabel = new TextView(mActivity);
++        mMediaEmptyLabel.setText(R.string.lumo_media_panel_empty);
++        mMediaEmptyLabel.setTextColor(secondaryTextColor());
++        mMediaEmptyLabel.setPadding(0, dp(16), 0, dp(16));
++        root.addView(mMediaEmptyLabel);
++
++        mMediaTitle = new TextView(mActivity);
++        mMediaTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        mMediaTitle.setTypeface(Typeface.DEFAULT_BOLD);
++        mMediaTitle.setTextColor(textColor());
++        root.addView(mMediaTitle);
++
++        mMediaSubtitle = new TextView(mActivity);
++        mMediaSubtitle.setTextColor(secondaryTextColor());
++        root.addView(mMediaSubtitle);
++
++        mSeekBar = new SeekBar(mActivity);
++        mSeekBar.setMax(1000);
++        mSeekBar.setOnSeekBarChangeListener(
++                new SeekBar.OnSeekBarChangeListener() {
++                    @Override
++                    public void onProgressChanged(SeekBar seekBar, int progress,
++                            boolean fromUser) {}
++
++                    @Override
++                    public void onStartTrackingTouch(SeekBar seekBar) {
++                        mSeeking = true;
++                    }
++
++                    @Override
++                    public void onStopTrackingTouch(SeekBar seekBar) {
++                        mSeeking = false;
++                        if (mMediaSession != null && mMediaPosition != null
++                                && mMediaPosition.getDuration() > 0) {
++                            long target = mMediaPosition.getDuration()
++                                    * seekBar.getProgress() / 1000;
++                            mMediaSession.seekTo(target);
++                        }
++                    }
++                });
++        root.addView(mSeekBar);
++
++        mPositionLabel = new TextView(mActivity);
++        mPositionLabel.setTextColor(secondaryTextColor());
++        root.addView(mPositionLabel);
++
++        LinearLayout controls = new LinearLayout(mActivity);
++        controls.setOrientation(LinearLayout.HORIZONTAL);
++        controls.setGravity(Gravity.CENTER);
++        controls.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_media_panel_previous),
++                v -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)));
++        mPlayPauseButton = makePanelButton(
++                mActivity.getString(R.string.lumo_media_panel_play),
++                v -> togglePlayPause());
++        controls.addView(mPlayPauseButton);
++        controls.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_media_panel_next),
++                v -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)));
++        controls.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_media_panel_stop),
++                v -> {
++                    if (mMediaSession != null) mMediaSession.stop();
++                }));
++        root.addView(controls);
++        return root;
++    }
++
++    private void startMediaPanel() {
++        Tab tab = mActivity.getActivityTab();
++        WebContents webContents = tab != null ? tab.getWebContents() : null;
++        if (webContents != mObservedWebContents) {
++            stopObservingMedia();
++            mObservedWebContents = webContents;
++            mMediaSession = webContents != null
++                    ? MediaSession.fromWebContents(webContents) : null;
++            mMediaControllable = mMediaSession != null;
++            mMediaPaused = true;
++            mMediaPosition = null;
++            if (mMediaSession != null) {
++                mMediaObserver =
++                        new MediaSessionObserver(mMediaSession) {
++                            @Override
++                            public void mediaSessionDestroyed() {
++                                mMediaControllable = false;
++                                updateMediaUi(null);
++                            }
++
++                            @Override
++                            public void mediaSessionStateChanged(boolean isControllable,
++                                    boolean isPaused) {
++                                mMediaControllable = isControllable;
++                                mMediaPaused = isPaused;
++                                updateMediaUi(null);
++                            }
++
++                            @Override
++                            public void mediaSessionMetadataChanged(
++                                    @Nullable MediaMetadata metadata) {
++                                updateMediaUi(metadata);
++                            }
++
++                            @Override
++                            public void mediaSessionActionsChanged(Set<Integer> actions) {}
++
++                            @Override
++                            public void mediaSessionArtworkChanged(List<MediaImage> images) {}
++
++                            @Override
++                            public void mediaSessionPositionChanged(
++                                    @Nullable MediaPosition position) {
++                                mMediaPosition = position;
++                                updateMediaPositionUi();
++                            }
++                        };
++            }
++        }
++        updateMediaUi(null);
++        mHandler.removeCallbacks(mMediaTicker);
++        mHandler.post(mMediaTicker);
++    }
++
++    private void stopMediaPanel() {
++        mHandler.removeCallbacks(mMediaTicker);
++    }
++
++    private void stopObservingMedia() {
++        if (mMediaObserver != null) {
++            mMediaObserver.stopObserving();
++            mMediaObserver = null;
++        }
++        mMediaSession = null;
++        mObservedWebContents = null;
++    }
++
++    private void updateMediaUi(@Nullable MediaMetadata metadata) {
++        boolean hasMedia = mMediaSession != null && mMediaControllable;
++        if (mMediaEmptyLabel != null) {
++            mMediaEmptyLabel.setVisibility(hasMedia ? View.GONE : View.VISIBLE);
++        }
++        String title = "";
++        String subtitle = "";
++        if (metadata != null) {
++            title = metadata.getTitle() == null ? "" : metadata.getTitle();
++            String artist = metadata.getArtist() == null ? "" : metadata.getArtist();
++            String album = metadata.getAlbum() == null ? "" : metadata.getAlbum();
++            subtitle = TextUtils.isEmpty(artist) ? album
++                    : (TextUtils.isEmpty(album) ? artist : artist + " - " + album);
++        }
++        if (TextUtils.isEmpty(title)) {
++            Tab tab = mActivity.getActivityTab();
++            if (tab != null && !TextUtils.isEmpty(tab.getTitle())) title = tab.getTitle();
++        }
++        if (mMediaTitle != null) mMediaTitle.setText(hasMedia ? title : "");
++        if (mMediaSubtitle != null) mMediaSubtitle.setText(hasMedia ? subtitle : "");
++        if (mPlayPauseButton != null) {
++            mPlayPauseButton.setText(
++                    mActivity.getString(
++                            mMediaPaused
++                                    ? R.string.lumo_media_panel_play
++                                    : R.string.lumo_media_panel_pause));
++            mPlayPauseButton.setEnabled(hasMedia);
++        }
++        updateMediaPositionUi();
++    }
++
++    private void updateMediaPositionUi() {
++        if (mSeekBar == null || mPositionLabel == null) return;
++        if (mMediaPosition == null || mMediaPosition.getDuration() <= 0) {
++            if (!mSeeking) mSeekBar.setProgress(0);
++            mPositionLabel.setText("");
++            return;
++        }
++        long duration = mMediaPosition.getDuration();
++        long position = mMediaPosition.getPosition();
++        if (!mMediaPaused) {
++            position += (long) ((SystemClock.elapsedRealtime()
++                    - mMediaPosition.getLastUpdatedTime())
++                    * mMediaPosition.getPlaybackRate());
++        }
++        position = Math.max(0, Math.min(position, duration));
++        if (!mSeeking) {
++            mSeekBar.setProgress((int) (position * 1000 / duration));
++        }
++        mPositionLabel.setText(
++                String.format(Locale.US, "%s / %s", formatTime(position),
++                        formatTime(duration)));
++    }
++
++    private static String formatTime(long millis) {
++        long seconds = millis / 1000;
++        return String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
++    }
++
++    private void togglePlayPause() {
++        if (mMediaSession == null) return;
++        if (mMediaPaused) {
++            mMediaSession.resume(SuspendType.UI);
++        } else {
++            mMediaSession.suspend(SuspendType.UI);
++        }
++    }
++
++    private void dispatchMediaKey(int keyCode) {
++        AudioManager audioManager =
++                (AudioManager) mActivity.getSystemService(Context.AUDIO_SERVICE);
++        if (audioManager == null) return;
++        audioManager.dispatchMediaKeyEvent(
++                new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
++        audioManager.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
++    }
++
++    // ---- Tools panel (desktop utility entry; Android stock pages) ----
++
++    private LinearLayout buildToolsPanel() {
++        LinearLayout root = buildPanelRoot(
++                mActivity.getString(R.string.lumo_sidebar_tools));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_extensions),
++                v -> openInCurrentTab("chrome://extensions/")));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_downloads),
++                v -> openMenuAction(R.id.downloads_menu_id)));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_passwords),
++                v -> openMenuAction(R.id.google_password_manager_menu_id)));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_version),
++                v -> openInCurrentTab("chrome://version/")));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_flags),
++                v -> openInCurrentTab("chrome://flags/")));
++        root.addView(makePanelButton(
++                mActivity.getString(R.string.lumo_sidebar_settings),
++                v -> openMenuAction(R.id.preferences_id)));
++        return root;
++    }
++}

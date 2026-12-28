@@ -31,3 +31,4 @@ fix-extensions-bridge-nullaway.patch
 fix-task-manager-narrow-layout.patch
 localize-settings-strings-ja.patch
 fix-phone-toolbar-extensions-width.patch
+lumo-sidebar-android.patch
