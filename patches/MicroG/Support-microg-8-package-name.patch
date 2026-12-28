@@ -18,6 +18,15 @@ the same rule; keep the two in sync.
 Declare both packages in <queries> and both SPOOFED_PACKAGE_*
 metadata prefixes in the manifest, so either installation is visible
 and can issue tokens as com.android.chrome.
+
+Also fix delegate defects found in the 2026-12-29 sync/sign-in audit:
+getAccountGaiaId() referenced an undefined flavor variable (the patch
+did not compile); a persisted fake Gaia ID blocked the real ID from
+ever replacing it; account-change broadcasts inside the debounce
+window were dropped instead of firing at the end of the window; and
+the accounts-changed receiver downgraded the selected flavor to the
+installed-only guess, pointing credential operations at the wrong
+account type while the account still lived in the legacy package.
 ---
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index c68663e..58875bf 100644
@@ -55,18 +64,22 @@ index 047fe37..b416ebe 100644
      "java/src/org/chromium/components/signin/PatternMatcher.java",
      "java/src/org/chromium/components/signin/PlatformAccount.java",
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
-index 3c901aa..8d2be65 100644
+index 0567e82..f1c810e 100644
 --- a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
-@@ -19,7 +19,6 @@ import android.content.ContentResolver;
+@@ -19,9 +19,10 @@ import android.content.ContentResolver;
  import android.content.Context;
  import android.content.Intent;
  import android.content.IntentFilter;
 -import android.content.pm.PackageManager;
  import android.net.Uri;
  import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
  import android.os.Parcelable;
-@@ -52,14 +51,14 @@ import java.util.concurrent.ConcurrentHashMap;
+ 
+ import com.google.android.gms.auth.GoogleAuthException;
+@@ -52,18 +53,19 @@ import java.util.concurrent.ConcurrentHashMap;
  public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
      private static final String TAG = "MicroGAccountDelegate";
      private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
@@ -85,7 +98,34 @@ index 3c901aa..8d2be65 100644
      private @Nullable AccountsChangeObserver mObserver;
  
      private static final long ACCOUNT_CHANGE_DEBOUNCE_MS = 2000;
-@@ -96,27 +95,27 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+     private long mLastAccountChangeTime = 0;
++    private boolean mAccountChangePending;
+ 
+     private static final int CONTENT_PROVIDER_MAX_RETRIES = 3;
+     private static final long CONTENT_PROVIDER_RETRY_DELAY_MS = 100;
+@@ -72,9 +74,18 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+     private static final String GAIA_ID_PREFS = "microg_gaia_ids";
+ 
+     private static @Nullable String persistedGaiaId(String email) {
+-        return ContextUtils.getApplicationContext()
+-                .getSharedPreferences(GAIA_ID_PREFS, Context.MODE_PRIVATE)
+-                .getString(email, null);
++        String persisted =
++                ContextUtils.getApplicationContext()
++                        .getSharedPreferences(GAIA_ID_PREFS, Context.MODE_PRIVATE)
++                        .getString(email, null);
++        // Builds before this fix persisted the deterministic fake ID when the real
++        // one could not be fetched, and rememberGaiaId() then refused to replace
++        // it, so the account kept a wrong Gaia ID forever. Treat a persisted fake
++        // as absent so the real ID can take its place once it is fetched.
++        if (persisted != null && persisted.equals(generateFakeGaiaId(email))) {
++            return null;
++        }
++        return persisted;
+     }
+ 
+     private static String rememberGaiaId(String email, String gaiaId) {
+@@ -96,27 +107,27 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
  
      public MicroGAccountManagerDelegate() {
          mAccountManager = AccountManager.get(ContextUtils.getApplicationContext());
@@ -126,17 +166,45 @@ index 3c901aa..8d2be65 100644
      }
  
      @Override
-@@ -133,6 +132,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -129,10 +140,36 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+                     @Override
+                     public void onReceive(final Context context, final Intent intent) {
+                         long now = android.os.SystemClock.uptimeMillis();
+-                        if (now - mLastAccountChangeTime < ACCOUNT_CHANGE_DEBOUNCE_MS) {
++                        long sinceLast = now - mLastAccountChangeTime;
++                        if (sinceLast < ACCOUNT_CHANGE_DEBOUNCE_MS) {
++                            // Do not drop the change: an account added right after
++                            // another change would otherwise stay invisible until
++                            // the next broadcast or a restart. Fire once at the
++                            // end of the debounce window instead.
++                            if (!mAccountChangePending) {
++                                mAccountChangePending = true;
++                                new Handler(Looper.getMainLooper())
++                                        .postDelayed(
++                                                () -> {
++                                                    mAccountChangePending = false;
++                                                    mLastAccountChangeTime =
++                                                            android.os.SystemClock
++                                                                    .uptimeMillis();
++                                                    assumeNonNull(mObserver)
++                                                            .onAccountsChanged();
++                                                },
++                                                ACCOUNT_CHANGE_DEBOUNCE_MS - sinceLast);
++                            }
                              return;
                          }
                          mLastAccountChangeTime = now;
-+                        mFlavor =
-+                                MicroGFlavor.selectInstalledOnly(
-+                                        ContextUtils.getApplicationContext());
++                        // mFlavor is deliberately not re-selected here:
++                        // selectInstalledOnly() prefers the new package even when
++                        // the account still lives in the legacy one, which would
++                        // point updateCredentials()/hasCapability() at the wrong
++                        // account type until the next listing. The observer's
++                        // getAccountsSynchronous() re-selects with account
++                        // presence taken into account.
                          assumeNonNull(mObserver).onAccountsChanged();
                      }
                  };
-@@ -144,8 +146,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -144,8 +181,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
  
      @Override
      public Account[] getAccountsSynchronous() throws AccountManagerDelegateException {
@@ -148,7 +216,7 @@ index 3c901aa..8d2be65 100644
              Log.i(LTAG, "getAccounts: contentProvider returned %d", accounts.length);
              if (accounts.length > 0) {
                  return accounts;
-@@ -153,8 +156,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -153,8 +191,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
          }
  
          try {
@@ -159,7 +227,7 @@ index 3c901aa..8d2be65 100644
                      accounts.length);
              if (accounts.length > 0) {
                  return accounts;
-@@ -163,8 +166,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -163,8 +201,8 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
              Log.w(LTAG, "getAccounts: getAccountsByType SecurityException (need GET_ACCOUNTS?)", e);
          }
  
@@ -170,7 +238,7 @@ index 3c901aa..8d2be65 100644
              Log.i(LTAG, "getAccounts: allAccounts fallback returned %d", accounts.length);
              if (accounts.length > 0) {
                  return accounts;
-@@ -175,13 +178,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -175,13 +213,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
          return new Account[] {};
      }
  
@@ -187,7 +255,7 @@ index 3c901aa..8d2be65 100644
                  if (result != null) {
                      Parcelable[] parcelables = result.getParcelableArray(PROVIDER_EXTRA_ACCOUNTS);
                      if (parcelables != null && parcelables.length > 0) {
-@@ -218,18 +221,18 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -218,18 +256,18 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
      }
  
      @SuppressLint("MissingPermission")
@@ -209,7 +277,18 @@ index 3c901aa..8d2be65 100644
                          filtered[idx++] = a;
                      }
                  }
-@@ -389,7 +392,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -252,7 +290,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+ 
+             if (token != null) {
+                 Log.i(LTAG, "getAccessToken: OK (len=%d)", token.length());
+-                if (!sRealGaiaIdCache.containsKey(account.name)) {
++                String cachedGaiaId = sRealGaiaIdCache.get(account.name);
++                if (cachedGaiaId == null
++                        || cachedGaiaId.equals(generateFakeGaiaId(account.name))) {
+                     fetchAndCacheRealGaiaId(account.name, token);
+                 }
+                 return new AccessTokenData(token);
+@@ -381,7 +421,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
                      }
                  };
          mAccountManager.addAccount(
@@ -224,7 +303,13 @@ index 3c901aa..8d2be65 100644
      }
  
      @SuppressLint("MissingPermission")
-@@ -427,7 +436,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -416,20 +462,28 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+             if (cachedRealId != null) sRealGaiaIdCache.put(accountEmail, cachedRealId);
+         }
+         if (cachedRealId != null) {
++            // May be the fake ID; getAccessToken() keeps trying to fetch the
++            // real one and overwrites the cache when it succeeds, so listings
++            // do not pay for repeated synchronous network fetches here.
              return new GaiaId(cachedRealId);
          }
  
@@ -233,21 +318,38 @@ index 3c901aa..8d2be65 100644
              String realGaiaId = fetchRealGaiaIdSync(accountEmail);
              if (realGaiaId != null && !realGaiaId.isEmpty()) {
                  return new GaiaId(rememberGaiaId(accountEmail, realGaiaId));
-@@ -437,7 +446,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+             }
+ 
+-            return new GaiaId(rememberGaiaId(accountEmail, generateFakeGaiaId(accountEmail)));
++            // The fake ID is deterministic, so it is stable across restarts
++            // without persisting it; persisting it used to block the real ID
++            // from ever replacing it (see persistedGaiaId()).
++            String fakeGaiaId = generateFakeGaiaId(accountEmail);
++            sRealGaiaIdCache.put(accountEmail, fakeGaiaId);
++            return new GaiaId(fakeGaiaId);
          }
  
          try {
 -            Account[] accounts = mAccountManager.getAccountsByType(mAccountType);
-+            Account[] accounts = mAccountManager.getAccountsByType(flavor.accountType);
++            Account[] accounts = mAccountManager.getAccountsByType(mFlavor.accountType);
              for (Account account : accounts) {
                  if (account.name.equals(accountEmail)) {
                      String gaiaId = mAccountManager.getUserData(account, "gaia_id");
+@@ -596,7 +650,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+                 toDelegateAccount(account), new Bundle(), activity, accountManagerCallback, null);
+     }
+ 
+-    private String generateFakeGaiaId(String email) {
++    private static String generateFakeGaiaId(String email) {
+         try {
+             MessageDigest md = MessageDigest.getInstance("SHA-256");
+             byte[] digest = md.digest(email.getBytes());
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
 new file mode 100644
-index 0000000..82d8f52
+index 0000000..5085e13
 --- /dev/null
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,165 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -329,10 +431,9 @@ index 0000000..82d8f52
 +    /** Whether this flavor's package is installed and enabled. */
 +    public boolean isInstalled(Context context) {
 +        try {
-+            return context.getPackageManager()
-+                    .getPackageInfo(packageName, 0)
-+                    .applicationInfo
-+                    .enabled;
++            android.content.pm.ApplicationInfo appInfo =
++                    context.getPackageManager().getPackageInfo(packageName, 0).applicationInfo;
++            return appInfo != null && appInfo.enabled;
 +        } catch (PackageManager.NameNotFoundException e) {
 +            return false;
 +        }
