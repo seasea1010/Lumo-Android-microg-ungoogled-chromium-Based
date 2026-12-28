@@ -1,0 +1,847 @@
+subject: Add Sync diagnostics (Android port of desktop 0009)
+
+Android form of the desktop Sync self-test: Settings > Sync
+diagnostics runs the same six checks (API key / OAuth client
+presence only, sign-in state, engine state, server reachability,
+test-bookmark round trip, last sync time and errors) in native code
+and shows them as a Japanese result list. The test bookmark is
+created in Other bookmarks and deleted again after the round trip
+or on timeout, exactly like desktop; key values are never exposed.
+---
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 055b5f1..945f643 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -2869,6 +2869,7 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/lens/LensPolicyUtils.java",
+       "java/src/org/chromium/chrome/browser/login/ChromeHttpAuthHandler.java",
+       "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
++      "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+       "java/src/org/chromium/chrome/browser/media/AutoPictureInPicturePermissionController.java",
+       "java/src/org/chromium/chrome/browser/media/DocumentPictureInPictureActivity.java",
+       "java/src/org/chromium/chrome/browser/media/MediaCaptureDevicesDispatcherAndroid.java",
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 097dccc..69559f0 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -669,6 +669,7 @@ chrome_java_resources = [
+   "java/res/xml/google_services_preferences.xml",
+   "java/res/xml/homepage_preferences.xml",
+   "java/res/xml/legal_information_preferences.xml",
++  "java/res/xml/lumo_sync_diagnostics_preferences.xml",
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+   "java/res/xml/personalize_google_services_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 5467ac3..30576c8 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -37,6 +37,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+@@ -1098,6 +1099,7 @@ chrome_java_sources = [
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
+   "java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java",
++  "java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/MainSettings.java",
+ 
+   # LINT.ThenChange(//components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java:MainSettingsClassName)
+diff --git a/chrome/android/java/res/xml/lumo_sync_diagnostics_preferences.xml b/chrome/android/java/res/xml/lumo_sync_diagnostics_preferences.xml
+new file mode 100644
+index 0000000..a2a394f
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_sync_diagnostics_preferences.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_sync_diag_run"
++        android:title="@string/lumo_sync_diag_run_title"
++        android:summary="@string/lumo_sync_diag_run_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_sync_diag_results"
++        android:title="@string/lumo_sync_diag_results_title" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 3ceaecf..1cd254e 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -137,5 +137,11 @@ found in the LICENSE file.
+         android:key="about_chrome"
+         android:order="31"
+         android:title="@string/prefs_about_chrome"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoSyncDiagnosticsSettings"
++        android:key="lumo_sync_diagnostics"
++        android:order="32"
++        android:title="@string/lumo_sync_diag_title"
++        android:summary="@string/lumo_sync_diag_summary"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java
+new file mode 100644
+index 0000000..a1c7b73
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java
+@@ -0,0 +1,64 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import org.jni_zero.CalledByNative;
++import org.jni_zero.JniType;
++import org.jni_zero.NativeMethods;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.profiles.Profile;
++
++/**
++ * Bridge for the Sync self-test (Android port of Lumo desktop patch 0009). The checks themselves
++ * run in native code (lumo::sync_diagnostics), mirroring the desktop people-page test: API key /
++ * OAuth client presence (values are never exposed), sign-in state, Sync engine state, server
++ * reachability, a test-bookmark round trip, and last sync time / error state. The result comes
++ * back as one JSON object with the same field names as desktop.
++ */
++@NullMarked
++public final class LumoSyncDiagnostics {
++    /** Receives the JSON result of one self-test run, on the UI thread. */
++    public interface ResultCallback {
++        void onResult(String resultJson);
++    }
++
++    private static @Nullable ResultCallback sPendingCallback;
++
++    private LumoSyncDiagnostics() {}
++
++    /**
++     * Starts one self-test for {@code profile}. If a test is already running, the callback is
++     * invoked immediately with a result whose bookmark round trip reports that state, matching
++     * desktop. The callback is dropped if the settings screen goes away first (see {@link
++     * #clearPendingCallback}); the native side still removes its test bookmark.
++     */
++    public static void runTest(Profile profile, ResultCallback callback) {
++        sPendingCallback = callback;
++        LumoSyncDiagnosticsJni.get().runTest(profile);
++    }
++
++    /** Drops a pending result callback, e.g. when the settings screen is destroyed. */
++    public static void clearPendingCallback(ResultCallback callback) {
++        if (sPendingCallback == callback) {
++            sPendingCallback = null;
++        }
++    }
++
++    @CalledByNative
++    private static void onTestResult(@JniType("std::string") String resultJson) {
++        ResultCallback callback = sPendingCallback;
++        sPendingCallback = null;
++        if (callback != null) {
++            callback.onResult(resultJson);
++        }
++    }
++
++    @NativeMethods
++    public interface Natives {
++        void runTest(Profile profile);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java
+new file mode 100644
+index 0000000..7df91bf
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java
+@@ -0,0 +1,159 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.os.Bundle;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.lumo.LumoSyncDiagnostics;
++import org.chromium.components.browser_ui.settings.ChromeBasePreference;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.text.DateFormat;
++import java.util.Date;
++
++/**
++ * Sync diagnostics screen (Android port of Lumo desktop patch 0009). Desktop shows the self-test
++ * on the people settings page; Android settings are native, so the same six checks live here as a
++ * list that fills in when the test finishes. Nothing is sent anywhere except the test bookmark
++ * the round trip creates and deletes again, exactly like desktop.
++ */
++@NullMarked
++public class LumoSyncDiagnosticsSettings extends ChromeBaseSettingsFragment {
++    private static final String KEY_RUN = "lumo_sync_diag_run";
++    private static final String KEY_RESULTS = "lumo_sync_diag_results";
++
++    private @Nullable ChromeBasePreference mRunPreference;
++    private @Nullable PreferenceCategory mResultsCategory;
++    private boolean mRunning;
++
++    private final LumoSyncDiagnostics.ResultCallback mResultCallback =
++            resultJson -> {
++                mRunning = false;
++                updateRunPreference();
++                showResults(resultJson);
++            };
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_sync_diagnostics_preferences);
++        getActivity().setTitle(R.string.lumo_sync_diag_title);
++
++        mRunPreference = (ChromeBasePreference) findPreference(KEY_RUN);
++        assert mRunPreference != null;
++        mRunPreference.setOnPreferenceClickListener(
++                preference -> {
++                    if (!mRunning) {
++                        mRunning = true;
++                        updateRunPreference();
++                        clearResults();
++                        LumoSyncDiagnostics.runTest(getProfile(), mResultCallback);
++                    }
++                    return true;
++                });
++        mResultsCategory = (PreferenceCategory) findPreference(KEY_RESULTS);
++    }
++
++    @Override
++    public void onDestroy() {
++        LumoSyncDiagnostics.clearPendingCallback(mResultCallback);
++        super.onDestroy();
++    }
++
++    private void updateRunPreference() {
++        if (mRunPreference == null) return;
++        mRunPreference.setEnabled(!mRunning);
++        mRunPreference.setTitle(
++                mRunning
++                        ? R.string.lumo_sync_diag_running
++                        : R.string.lumo_sync_diag_run_title);
++    }
++
++    private void clearResults() {
++        if (mResultsCategory != null) {
++            mResultsCategory.removeAll();
++        }
++    }
++
++    private void addRow(String title, boolean ok, String detail) {
++        if (mResultsCategory == null) return;
++        ChromeBasePreference row = new ChromeBasePreference(getContext());
++        row.setTitle((ok ? "○ " : "× ") + title);
++        row.setSummary(detail);
++        row.setSelectable(false);
++        mResultsCategory.addPreference(row);
++    }
++
++    private void showResults(String resultJson) {
++        clearResults();
++        JSONObject result;
++        try {
++            result = new JSONObject(resultJson);
++        } catch (JSONException e) {
++            addRow(
++                    getString(R.string.lumo_sync_diag_row_engine),
++                    false,
++                    getString(R.string.lumo_sync_diag_parse_failed));
++            return;
++        }
++        boolean apiKey = result.optBoolean("apiKeyConfigured");
++        boolean oauth = result.optBoolean("oauthClientConfigured");
++        addRow(
++                getString(R.string.lumo_sync_diag_row_keys),
++                apiKey && oauth,
++                getString(
++                        R.string.lumo_sync_diag_keys_detail,
++                        apiKey
++                                ? getString(R.string.lumo_sync_diag_present)
++                                : getString(R.string.lumo_sync_diag_missing),
++                        oauth
++                                ? getString(R.string.lumo_sync_diag_present)
++                                : getString(R.string.lumo_sync_diag_missing)));
++        addRow(
++                getString(R.string.lumo_sync_diag_row_signin),
++                result.optBoolean("signedIn"),
++                getString(
++                        result.optBoolean("signedIn")
++                                ? R.string.lumo_sync_diag_signed_in
++                                : R.string.lumo_sync_diag_signed_out));
++        addRow(
++                getString(R.string.lumo_sync_diag_row_engine),
++                result.optBoolean("syncActive"),
++                result.optString("transportState"));
++        addRow(
++                getString(R.string.lumo_sync_diag_row_server),
++                result.optBoolean("serverConnected"),
++                getString(
++                        result.optBoolean("serverConnected")
++                                ? R.string.lumo_sync_diag_server_ok
++                                : R.string.lumo_sync_diag_server_ng));
++        addRow(
++                getString(R.string.lumo_sync_diag_row_round_trip),
++                result.optBoolean("bookmarkRoundTrip"),
++                result.optString("bookmarkRoundTripDetail"));
++        long lastSyncMs = result.optLong("lastSyncTimeMs");
++        String lastSyncDetail =
++                lastSyncMs > 0
++                        ? DateFormat.getDateTimeInstance().format(new Date(lastSyncMs))
++                        : getString(R.string.lumo_sync_diag_never_synced);
++        int conflicts = result.optInt("serverConflicts");
++        if (conflicts > 0) {
++            lastSyncDetail +=
++                    "（" + getString(R.string.lumo_sync_diag_conflicts, conflicts) + "）";
++        }
++        addRow(
++                getString(R.string.lumo_sync_diag_row_last_sync),
++                !result.optBoolean("hasError"),
++                lastSyncDetail);
++    }
++}
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 2ad27c9..9218aa7 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1025,6 +1025,8 @@ source_set("core") {
+     "lumo/lumo_extension_update_notifier.h",
+     "lumo/lumo_site_block.cc",
+     "lumo/lumo_site_block.h",
++    "lumo/lumo_sync_diagnostics.cc",
++    "lumo/lumo_sync_diagnostics.h",
+     "memory_details.cc",
+     "net_benchmarking.cc",
+     "platform_util_internal.cc",
+diff --git a/chrome/browser/lumo/lumo_sync_diagnostics.cc b/chrome/browser/lumo/lumo_sync_diagnostics.cc
+new file mode 100644
+index 0000000..7a4e2d1
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_sync_diagnostics.cc
+@@ -0,0 +1,325 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_sync_diagnostics.h"
++
++#include <string>
++#include <utility>
++
++#include "base/android/jni_android.h"
++#include "base/functional/bind.h"
++#include "base/json/json_writer.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++#include "chrome/browser/profiles/profile_selections.h"
++#include "chrome/browser/signin/identity_manager_factory.h"
++#include "chrome/browser/sync/sync_service_factory.h"
++#include "components/bookmarks/browser/bookmark_model.h"
++#include "components/keyed_service/content/browser_context_dependency_manager.h"
++#include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/sync/base/user_selectable_type.h"
++#include "components/sync/engine/cycle/sync_cycle_snapshot.h"
++#include "components/sync/service/sync_service.h"
++#include "components/sync/service/sync_user_settings.h"
++#include "google_apis/google_api_keys.h"
++
++// Must come after headers that provide symbols used by @JniType.
++#include "chrome/android/chrome_jni_headers/LumoSyncDiagnostics_jni.h"
++
++namespace lumo::sync_diagnostics {
++namespace {
++
++// String form of a Sync transport state, for the result details.
++const char* TransportStateToString(
++    syncer::SyncService::TransportState state) {
++  using TransportState = syncer::SyncService::TransportState;
++  switch (state) {
++    case TransportState::DISABLED:
++      return "DISABLED";
++    case TransportState::PAUSED:
++      return "PAUSED";
++    case TransportState::START_DEFERRED:
++      return "START_DEFERRED";
++    case TransportState::INITIALIZING:
++      return "INITIALIZING";
++    case TransportState::PENDING_DESIRED_CONFIGURATION:
++      return "PENDING_DESIRED_CONFIGURATION";
++    case TransportState::CONFIGURING:
++      return "CONFIGURING";
++    case TransportState::ACTIVE:
++      return "ACTIVE";
++  }
++}
++
++class DiagnosticsFactory : public ProfileKeyedServiceFactory {
++ public:
++  static LumoSyncDiagnostics* GetForProfile(Profile* profile) {
++    return static_cast<LumoSyncDiagnostics*>(
++        GetInstance()->GetServiceForBrowserContext(profile,
++                                                   /*create=*/true));
++  }
++
++  static DiagnosticsFactory* GetInstance() {
++    static base::NoDestructor<DiagnosticsFactory> instance;
++    return instance.get();
++  }
++
++ private:
++  friend class base::NoDestructor<DiagnosticsFactory>;
++  DiagnosticsFactory()
++      : ProfileKeyedServiceFactory(
++            "LumoSyncDiagnostics",
++            ProfileSelections::Builder()
++                .WithRegular(ProfileSelection::kOriginalOnly)
++                .WithGuest(ProfileSelection::kNone)
++                .WithSystem(ProfileSelection::kNone)
++                .Build()) {
++    DependsOn(SyncServiceFactory::GetInstance());
++    DependsOn(IdentityManagerFactory::GetInstance());
++    DependsOn(BookmarkModelFactory::GetInstance());
++  }
++
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override {
++    return std::make_unique<LumoSyncDiagnostics>(
++        Profile::FromBrowserContext(context));
++  }
++};
++
++}  // namespace
++
++LumoSyncDiagnostics::LumoSyncDiagnostics(Profile* profile)
++    : profile_(profile) {}
++
++LumoSyncDiagnostics::~LumoSyncDiagnostics() = default;
++
++void LumoSyncDiagnostics::Shutdown() {
++  // Abandon a pending test: the Java callback may be gone, but the test
++  // bookmark is still removed, like desktop.
++  if (test_timer_) {
++    test_timer_.reset();
++    DeleteTestBookmark();
++  }
++  if (syncer::SyncService* service =
++          SyncServiceFactory::GetForProfile(profile_)) {
++    service->RemoveObserver(this);
++  }
++}
++
++void LumoSyncDiagnostics::RunTest() {
++  if (test_timer_) {
++    Java_LumoSyncDiagnostics_onTestResult(
++        base::android::AttachCurrentThread(),
++        BuildResultJson(false, "テストが既に実行中です"));
++    return;
++  }
++
++  syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
++  signin::IdentityManager* identity_manager =
++      IdentityManagerFactory::GetForProfile(profile_);
++  bookmarks::BookmarkModel* model =
++      BookmarkModelFactory::GetForBrowserContext(profile_);
++  // The round trip only needs a signed-in account and a running engine:
++  // in the account-storage model the primary account carries sign-in
++  // consent only (no Sync consent), and the engine syncs the account's
++  // data types in transport mode without the legacy Sync feature being
++  // "active". Requiring either made the desktop test unusable for such
++  // profiles, so the same rule applies here.
++  const bool round_trip_possible =
++      service && identity_manager &&
++      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin) &&
++      service->GetTransportState() ==
++          syncer::SyncService::TransportState::ACTIVE &&
++      service->GetUserSettings()->GetSelectedTypes().Has(
++          syncer::UserSelectableType::kBookmarks) &&
++      model && model->loaded();
++  if (!round_trip_possible) {
++    Java_LumoSyncDiagnostics_onTestResult(
++        base::android::AttachCurrentThread(),
++        BuildResultJson(
++            false,
++            "Sync が有効でないため、往復テストは実行できませんでした"));
++    return;
++  }
++
++  service->AddObserver(this);
++  // Create the test bookmark in "Other bookmarks". The URL is unique to
++  // this test run, so DeleteTestBookmark() can find and delete exactly
++  // this bookmark again; the host is an .invalid TLD and is never
++  // visited.
++  test_bookmark_url_ = GURL(
++      "https://sync-test.lumo.invalid/?t=" +
++      base::NumberToString(
++          base::Time::Now().InMillisecondsFSinceUnixEpoch()));
++  commits_before_ = service->GetLastCycleSnapshotForDebugging()
++                        .model_neutral_state()
++                        .num_successful_commits;
++  model->AddURL(model->other_node(), model->other_node()->children().size(),
++                u"Lumo Sync Test", test_bookmark_url_);
++
++  // Completion is detected in OnStateChanged(): a finished cycle whose
++  // successful-commit count grew past the recorded value and that
++  // leaves no unsynced local changes means the bookmark reached the
++  // server. The timer bounds the wait.
++  test_timer_ = std::make_unique<base::OneShotTimer>();
++  test_timer_->Start(FROM_HERE, base::Seconds(45),
++                     base::BindOnce(&LumoSyncDiagnostics::OnTestTimeout,
++                                    weak_factory_.GetWeakPtr()));
++}
++
++void LumoSyncDiagnostics::OnStateChanged(syncer::SyncService* sync_service) {
++  if (!test_timer_) {
++    return;
++  }
++  const syncer::SyncCycleSnapshot snapshot =
++      sync_service->GetLastCycleSnapshotForDebugging();
++  if (snapshot.is_initialized() && !snapshot.has_remaining_local_changes() &&
++      snapshot.model_neutral_state().num_successful_commits >
++          commits_before_) {
++    FinishTest(true, "テスト用ブックマークが同期されました");
++  }
++}
++
++std::string LumoSyncDiagnostics::BuildResultJson(
++    bool bookmark_round_trip,
++    const std::string& bookmark_round_trip_detail) {
++  base::DictValue result;
++
++  // (1) The browser's own Google API key and OAuth client are baked
++  // into the build. Only their presence is reported; the values
++  // themselves are never exposed.
++  result.Set("apiKeyConfigured", !google_apis::GetAPIKey().empty());
++  result.Set("oauthClientConfigured",
++             !google_apis::GetOAuth2ClientID(google_apis::CLIENT_MAIN)
++                      .empty() &&
++                 !google_apis::GetOAuth2ClientSecret(
++                      google_apis::CLIENT_MAIN)
++                      .empty());
++
++  signin::IdentityManager* identity_manager =
++      IdentityManagerFactory::GetForProfile(profile_);
++
++  // (2) Sign-in state. Sign-in consent is enough: under the
++  // account-storage model the primary account is held at the sign-in
++  // level, and requiring Sync consent reported a signed-in profile as
++  // signed out.
++  const bool signed_in =
++      identity_manager &&
++      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
++  result.Set("signedIn", signed_in);
++
++  syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
++
++  // (3) Sync engine state.
++  const syncer::SyncService::TransportState transport_state =
++      service ? service->GetTransportState()
++              : syncer::SyncService::TransportState::DISABLED;
++  result.Set("transportState", TransportStateToString(transport_state));
++  // An ACTIVE transport state means the engine is up and syncing, both
++  // for legacy Sync and for a signed-in account in transport mode
++  // (where IsSyncFeatureActive() stays false).
++  result.Set("syncActive",
++             service && transport_state ==
++                            syncer::SyncService::TransportState::ACTIVE);
++
++  // (4) Server reachability, approximated from the last completed
++  // cycle: the engine is ACTIVE, at least one cycle completed, and the
++  // account's refresh token is not in a persistent error state.
++  const syncer::SyncCycleSnapshot snapshot =
++      service ? service->GetLastCycleSnapshotForDebugging()
++              : syncer::SyncCycleSnapshot();
++  const bool persistent_auth_error =
++      signed_in &&
++      identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
++          identity_manager->GetPrimaryAccountId(
++              signin::ConsentLevel::kSignin));
++  result.Set("serverConnected",
++             transport_state ==
++                     syncer::SyncService::TransportState::ACTIVE &&
++                 snapshot.is_initialized() && !persistent_auth_error);
++
++  // (5) Bookmark round trip (filled in by the caller).
++  result.Set("bookmarkRoundTrip", bookmark_round_trip);
++  result.Set("bookmarkRoundTripDetail", bookmark_round_trip_detail);
++
++  // (6) Last sync time and error state.
++  const base::Time last_synced =
++      service ? service->GetLastSyncedTimeForDebugging() : base::Time();
++  result.Set("lastSyncTimeMs",
++             last_synced.is_null()
++                 ? 0.0
++                 : static_cast<double>(
++                       last_synced.InMillisecondsFSinceUnixEpoch()));
++  result.Set("hasError",
++             persistent_auth_error || snapshot.num_server_conflicts() > 0 ||
++                 (service && service->GetUserActionableError() !=
++                                 syncer::SyncService::UserActionableError::
++                                     kNone));
++  result.Set("serverConflicts", snapshot.num_server_conflicts());
++
++  std::string json;
++  base::JSONWriter::Write(result, &json);
++  return json;
++}
++
++void LumoSyncDiagnostics::FinishTest(bool bookmark_round_trip,
++                                     const std::string& detail) {
++  if (!test_timer_) {
++    return;
++  }
++  test_timer_.reset();
++  DeleteTestBookmark();
++  if (syncer::SyncService* service =
++          SyncServiceFactory::GetForProfile(profile_)) {
++    service->RemoveObserver(this);
++  }
++  Java_LumoSyncDiagnostics_onTestResult(
++      base::android::AttachCurrentThread(),
++      BuildResultJson(bookmark_round_trip, detail));
++}
++
++void LumoSyncDiagnostics::OnTestTimeout() {
++  FinishTest(false, "45秒以内に同期サイクルの完了を確認できませんでした");
++}
++
++void LumoSyncDiagnostics::DeleteTestBookmark() {
++  if (test_bookmark_url_.is_empty()) {
++    return;
++  }
++  bookmarks::BookmarkModel* model =
++      BookmarkModelFactory::GetForBrowserContext(profile_);
++  if (model && model->loaded()) {
++    for (const auto& child : model->other_node()->children()) {
++      if (child->url() == test_bookmark_url_) {
++        model->Remove(child.get(), bookmarks::metrics::BookmarkEditSource::kOther,
++                      FROM_HERE);
++        break;
++      }
++    }
++  }
++  test_bookmark_url_ = GURL();
++}
++
++LumoSyncDiagnostics* GetForProfile(Profile* profile) {
++  return DiagnosticsFactory::GetForProfile(profile);
++}
++
++void EnsureFactoryBuilt() {
++  DiagnosticsFactory::GetInstance();
++}
++
++}  // namespace lumo::sync_diagnostics
++
++// JNI entry point for LumoSyncDiagnostics.runTest(Profile).
++static void JNI_LumoSyncDiagnostics_RunTest(JNIEnv* env, Profile* profile) {
++  if (auto* diagnostics =
++          lumo::sync_diagnostics::GetForProfile(profile)) {
++    diagnostics->RunTest();
++  }
++}
+diff --git a/chrome/browser/lumo/lumo_sync_diagnostics.h b/chrome/browser/lumo/lumo_sync_diagnostics.h
+new file mode 100644
+index 0000000..12d00fc
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_sync_diagnostics.h
+@@ -0,0 +1,72 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_SYNC_DIAGNOSTICS_H_
++#define CHROME_BROWSER_LUMO_LUMO_SYNC_DIAGNOSTICS_H_
++
++#include <memory>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "components/sync/service/sync_service_observer.h"
++#include "url/gurl.h"
++
++class Profile;
++
++namespace lumo::sync_diagnostics {
++
++// Sync self-test (Android port of Lumo desktop patch 0009). Desktop runs
++// the test from the people settings page WebUI; Android settings are
++// native, so the same checks run here and the result is handed to the
++// Java settings screen as one JSON object with the desktop field names:
++// (1) the browser's own Google API key / OAuth client are baked in
++// (presence only, values are never reported), (2) sign-in state,
++// (3) Sync engine state, (4) Sync server reachability, (5) a test
++// bookmark round trip (create -> wait for a sync cycle to commit it ->
++// delete), and (6) last sync time and error state.
++class LumoSyncDiagnostics : public KeyedService,
++                            public syncer::SyncServiceObserver {
++ public:
++  explicit LumoSyncDiagnostics(Profile* profile);
++  LumoSyncDiagnostics(const LumoSyncDiagnostics&) = delete;
++  LumoSyncDiagnostics& operator=(const LumoSyncDiagnostics&) = delete;
++  ~LumoSyncDiagnostics() override;
++
++  // Starts one self-test. A second call while a test is running
++  // resolves immediately instead of starting a competing test, like
++  // desktop. The result is delivered to Java exactly once.
++  void RunTest();
++
++  // KeyedService:
++  void Shutdown() override;
++
++  // syncer::SyncServiceObserver:
++  void OnStateChanged(syncer::SyncService* sync_service) override;
++
++ private:
++  std::string BuildResultJson(bool bookmark_round_trip,
++                              const std::string& bookmark_round_trip_detail);
++  void FinishTest(bool bookmark_round_trip, const std::string& detail);
++  void OnTestTimeout();
++  void DeleteTestBookmark();
++
++  raw_ptr<Profile> profile_;
++  std::unique_ptr<base::OneShotTimer> test_timer_;
++  GURL test_bookmark_url_;
++  int64_t commits_before_ = 0;
++  base::WeakPtrFactory<LumoSyncDiagnostics> weak_factory_{this};
++};
++
++LumoSyncDiagnostics* GetForProfile(Profile* profile);
++
++// Builds the factory early (from
++// EnsureBrowserContextKeyedServiceFactoriesBuilt), so the service is
++// created with every profile, including ones opened later.
++void EnsureFactoryBuilt();
++
++}  // namespace lumo::sync_diagnostics
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_SYNC_DIAGNOSTICS_H_
+diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+index 18204d0..884d8a3 100644
+--- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
++++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+@@ -127,6 +127,7 @@
+ #include "chrome/browser/language_detection/language_detection_model_service_factory.h"
+ #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_tracker_factory.h"
+ #include "chrome/browser/lumo/lumo_extension_update_notifier.h"
++#include "chrome/browser/lumo/lumo_sync_diagnostics.h"
+ #include "chrome/browser/login_detection/login_detection_keyed_service_factory.h"
+ #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
+ #include "chrome/browser/manta/manta_service_factory.h"
+@@ -1113,6 +1114,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+   // extension-update notifier factory early so its service is
+   // created with every profile, including ones opened later.
+   lumo::extension_notify::EnsureFactoryBuilt();
++  lumo::sync_diagnostics::EnsureFactoryBuilt();
+ #if !BUILDFLAG(IS_ANDROID)
+   LensKeyedServiceFactory::GetInstance();
+ #endif
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index d67d132..2b1bec3 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8798,6 +8798,73 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         このドメインのブロックを解除しますか？
+       </message>
+ 
++      <message name="IDS_LUMO_SYNC_DIAG_TITLE" desc="Title of the Lumo Sync diagnostics settings screen (Android port of desktop patch 0009).">
++        Sync の診断
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_SUMMARY" desc="Summary of the Lumo Sync diagnostics entry on the main settings screen.">
++        自前 API キーで Sync が動いているかを確認します
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_RUN_TITLE" desc="Button that runs the Lumo Sync self-test.">
++        Sync の動作をテスト
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_RUN_SUMMARY" desc="Description of the Lumo Sync self-test button.">
++        6項目で確認します。テスト用ブックマークを作成して同期後に削除します
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_RUNNING" desc="Shown while the Lumo Sync self-test is running.">
++        テスト中…
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_RESULTS_TITLE" desc="Heading of the Lumo Sync self-test result list.">
++        テスト結果
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_KEYS" desc="Result row: Google API key and OAuth client presence.">
++        API キーと OAuth クライアント
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_KEYS_DETAIL" desc="Detail for the API key / OAuth row; presence only, never values.">
++        API キー: <ph name="API_KEY">$1<ex>あり</ex></ph> / OAuth: <ph name="OAUTH">$2<ex>あり</ex></ph>
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_PRESENT" desc="A configured item is present.">
++        あり
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_MISSING" desc="A configured item is missing.">
++        なし
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_SIGNIN" desc="Result row: sign-in state.">
++        サインイン状態
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_SIGNED_IN" desc="The profile is signed in.">
++        サインイン済みです
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_SIGNED_OUT" desc="The profile is not signed in.">
++        サインインしていません
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_ENGINE" desc="Result row: Sync engine state.">
++        Sync エンジンの稼働状態
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_SERVER" desc="Result row: Sync server reachability.">
++        Sync サーバーへの接続
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_SERVER_OK" desc="The Sync server looks reachable.">
++        接続できています
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_SERVER_NG" desc="The Sync server does not look reachable.">
++        接続を確認できませんでした
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_ROUND_TRIP" desc="Result row: test bookmark round trip.">
++        テスト用ブックマークの往復
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_ROW_LAST_SYNC" desc="Result row: last sync time and error state.">
++        最終同期時刻とエラー
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_NEVER_SYNCED" desc="No sync cycle has completed yet.">
++        まだ同期していません
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_CONFLICTS" desc="Number of server conflicts in the last sync cycle.">
++        競合 <ph name="COUNT">$1<ex>1</ex></ph> 件
++      </message>
++      <message name="IDS_LUMO_SYNC_DIAG_PARSE_FAILED" desc="The Sync self-test result could not be read.">
++        テスト結果を読み取れませんでした
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
