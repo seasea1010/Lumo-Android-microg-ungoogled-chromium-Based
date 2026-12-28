@@ -1,0 +1,134 @@
+subject: Fix upstream Android permission/intent bugs (2026-12-29 audit)
+
+Empty permission results no longer crash or count as grants, cancelled
+requests answer callbacks with denials, notification PendingIntents are
+updated in place, share handles a missing activity and empty file lists,
+and intent fallback navigates in-tab when the Play Store cannot launch.
+---
+diff --git a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
+index 65411c7..407ebb2 100644
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
+@@ -249,6 +249,10 @@ public class NotificationIntentInterceptor {
+             pendingIntent = pendingIntentProvider.getPendingIntent();
+             flags = pendingIntentProvider.getFlags();
+         }
++        // The wrapped PendingIntent travels as an extra, and extras do not distinguish
++        // PendingIntents. Always update the current one so reposting a notification
++        // with the same id/tag/action does not leave a stale intent behind.
++        flags |= PendingIntent.FLAG_UPDATE_CURRENT;
+         // The delete intent, and "close incognito" content intent, need to be handled by broadcast
+         // receiver from Q due to background activity start restriction.
+         // TODO(crbug.com/527130820): Avoid hardcoding specific action types here. Instead,
+diff --git a/components/browser_ui/share/android/java/src/org/chromium/components/browser_ui/share/ShareHelper.java b/components/browser_ui/share/android/java/src/org/chromium/components/browser_ui/share/ShareHelper.java
+index 3d44370..5b61b85 100644
+--- a/components/browser_ui/share/android/java/src/org/chromium/components/browser_ui/share/ShareHelper.java
++++ b/components/browser_ui/share/android/java/src/org/chromium/components/browser_ui/share/ShareHelper.java
+@@ -190,7 +190,14 @@ public class ShareHelper {
+             }
+ 
+             Activity activity = window.getActivity().get();
+-            assert activity != null;
++            if (activity == null) {
++                Log.e(TAG, "Can not send intent due to missing activity.");
++                if (mCallback != null) {
++                    mCallback.onCancel();
++                    mCallback = null;
++                }
++                return;
++            }
+             final String packageName = activity.getPackageName();
+             mReceiverAction =
+                     packageName
+@@ -416,7 +423,7 @@ public class ShareHelper {
+             }
+             intent.putExtra(Intent.EXTRA_TEXT, params.getTextAndUrl());
+ 
+-            if (fileUris != null) {
++            if (fileUris != null && !fileUris.isEmpty()) {
+                 intent.setType(params.getFileContentType());
+                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+ 
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+index c1e98f1..e718429 100644
+--- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+@@ -852,9 +852,14 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+                         sendIntentToMarket(appName, null, params, browserFallbackUrl);
+                 if (result.getResultType()
+                         == OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT) {
+-                    result = OverrideUrlLoadingResult.forExternalFallbackUrl();
++                    return OverrideUrlLoadingResult.forExternalFallbackUrl();
+                 }
+-                return result;
++                if (result.getResultType() != OverrideUrlLoadingResultType.NO_OVERRIDE) {
++                    return result;
++                }
++                // The Play Store intent could not be launched (for example, the Play
++                // Store is not installed). Fall through and navigate to the fallback
++                // URL in the tab instead of abandoning the navigation.
+             }
+         }
+ 
+diff --git a/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java b/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
+index 0f9ecb5..6536275 100644
+--- a/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
++++ b/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
+@@ -158,6 +158,12 @@ public class AndroidPermissionRequester {
+                     @Override
+                     public void onRequestPermissionsResult(
+                             String[] permissions, int[] grantResults) {
++                        // Empty arrays mean the request was cancelled/interrupted; that is
++                        // not a grant, so cancel instead of falling through to accepted.
++                        if (permissions.length == 0 || grantResults.length == 0) {
++                            delegate.onAndroidPermissionCanceled();
++                            return;
++                        }
+                         boolean allRequestable = true;
+                         Set<Integer> deniedContentSettings = new HashSet<Integer>();
+ 
+diff --git a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+index a8dcf36..e6e307a 100644
+--- a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
++++ b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+@@ -874,6 +874,15 @@ public class WindowAndroid
+ 
+         Log.w(TAG, "Cannot request permissions as the context is not an Activity");
+         assert false : "Failed to request permissions using a WindowAndroid without an Activity";
++        // Still answer the callback (asynchronously, with denials) so callers waiting
++        // on the result do not hang forever in release builds.
++        int[] results = new int[permissions.length];
++        for (int i = 0; i < results.length; i++) {
++            results[i] = PackageManager.PERMISSION_DENIED;
++        }
++        PostTask.postTask(
++                TaskTraits.UI_DEFAULT,
++                () -> callback.onRequestPermissionsResult(permissions, results));
+     }
+ 
+     @Override
+diff --git a/ui/android/java/src/org/chromium/ui/permissions/AndroidPermissionDelegateWithRequester.java b/ui/android/java/src/org/chromium/ui/permissions/AndroidPermissionDelegateWithRequester.java
+index 156e823..886ed55 100644
+--- a/ui/android/java/src/org/chromium/ui/permissions/AndroidPermissionDelegateWithRequester.java
++++ b/ui/android/java/src/org/chromium/ui/permissions/AndroidPermissionDelegateWithRequester.java
+@@ -158,6 +158,20 @@ public abstract class AndroidPermissionDelegateWithRequester implements AndroidP
+         PermissionRequestInfo requestInfo = mOutstandingPermissionRequests.get(requestCode);
+         mOutstandingPermissionRequests.delete(requestCode);
+ 
++        // Android delivers empty result arrays when a permission request is cancelled or
++        // interrupted. Normalize any length mismatch to explicit denials so callers never
++        // index past the end of grantResults or mistake a cancelled request for a grant.
++        if (grantResults.length != permissions.length) {
++            int[] normalizedResults = new int[permissions.length];
++            for (int i = 0; i < normalizedResults.length; i++) {
++                normalizedResults[i] =
++                        i < grantResults.length
++                                ? grantResults[i]
++                                : PackageManager.PERMISSION_DENIED;
++            }
++            grantResults = normalizedResults;
++        }
++
+         List<String> permissionsGranted = new ArrayList<>();
+         List<String> permissionsDenied = new ArrayList<>();
+         for (int i = 0; i < permissions.length; i++) {
