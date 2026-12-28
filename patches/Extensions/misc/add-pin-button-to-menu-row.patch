@@ -61,7 +61,7 @@ new file mode 100644
 diff --git a/chrome/browser/ui/android/extensions/java/res/layout/extensions_menu_item.xml b/chrome/browser/ui/android/extensions/java/res/layout/extensions_menu_item.xml
 --- a/chrome/browser/ui/android/extensions/java/res/layout/extensions_menu_item.xml
 +++ b/chrome/browser/ui/android/extensions/java/res/layout/extensions_menu_item.xml
-@@ -66,6 +66,20 @@
+@@ -66,6 +66,21 @@
              android:layout_width="wrap_content"
              android:layout_height="48dp"
              android:layout_marginEnd="8dp"
@@ -71,7 +71,8 @@ diff --git a/chrome/browser/ui/android/extensions/java/res/layout/extensions_men
 +
 +        <ImageView
 +            android:id="@+id/extensions_menu_item_pin"
-+            android:layout_width="wrap_content"
++            android:layout_width="48dp"
++            android:focusable="true"
 +            android:layout_height="0dp"
 +            android:src="@drawable/extensions_menu_pin_icon_selector"
 +            android:tint="@color/default_icon_color_tint_list"
