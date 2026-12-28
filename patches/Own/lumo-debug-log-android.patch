@@ -1,0 +1,460 @@
+subject: Add debug log and crash record (Android port of desktop 0020/0054)
+
+On-device milestone log (lumo-debug.log, one timestamped line
+per milestone, rotated at 256KB) plus the last uncaught-exception
+record, mirroring desktop's milestone log and debugger reporter.
+Off by default and device-only: while off nothing is recorded,
+the crash handler always chains to the previous handler so the
+process dies exactly as before, and sharing only happens from the
+settings screen on explicit tap. Settings > Debug log holds the
+switch, recent lines, crash record, share and clear.
+---
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 0baa223..f0174fd 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -670,6 +670,7 @@ chrome_java_resources = [
+   "java/res/xml/homepage_preferences.xml",
+   "java/res/xml/legal_information_preferences.xml",
+   "java/res/xml/lumo_sync_diagnostics_preferences.xml",
++  "java/res/xml/lumo_debug_log_preferences.xml",
+   "java/res/xml/lumo_memory_saver_preferences.xml",
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index df1e1b2..4ec3d8d 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -36,6 +36,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/KeyboardShortcuts.java",
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java",
+@@ -1102,6 +1103,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/settings/SettingsContainmentHelper.java",
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
++  "java/src/org/chromium/chrome/browser/settings/LumoDebugLogSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java",
+diff --git a/chrome/android/java/res/xml/lumo_debug_log_preferences.xml b/chrome/android/java/res/xml/lumo_debug_log_preferences.xml
+new file mode 100644
+index 0000000..752ed5c
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_debug_log_preferences.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_debug_log_enabled"
++        android:title="@string/lumo_debug_log_enabled_title"
++        android:summary="@string/lumo_debug_log_enabled_summary"
++        android:persistent="false" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_debug_log_share"
++        android:title="@string/lumo_debug_log_share_title"
++        android:summary="@string/lumo_debug_log_share_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_debug_log_clear"
++        android:title="@string/lumo_debug_log_clear_title" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_debug_log_lines"
++        android:title="@string/lumo_debug_log_lines_title" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index ae83f87..c9d1a57 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -167,5 +167,11 @@ found in the LICENSE file.
+         android:title="@string/lumo_hover_close_title"
+         android:summary="@string/lumo_hover_close_summary"
+         android:persistent="false"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoDebugLogSettings"
++        android:key="lumo_debug_log"
++        android:order="37"
++        android:title="@string/lumo_debug_log_title"
++        android:summary="@string/lumo_debug_log_summary"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index f276954..412317c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -6116,6 +6116,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+             // background-tab discard check, on by default.
+             org.chromium.chrome.browser.lumo.LumoMemorySaver.start(
+                     this, () -> getCurrentTabModel());
++            // Lumo debug log (desktop patches 0020/0054): on-device only,
++            // off by default; both calls are no-ops while it is off.
++            org.chromium.chrome.browser.lumo.LumoDebugLog.installCrashHandler(this);
++            org.chromium.chrome.browser.lumo.LumoDebugLog.recordMilestone(
++                    this, "browser-start", "succeeded", "ChromeTabbedActivity.onResume");
+         }
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java
+new file mode 100644
+index 0000000..38e25d9
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java
+@@ -0,0 +1,164 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.content.Context;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.io.File;
++import java.io.FileWriter;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Debug milestone log and crash record (Android port of Lumo desktop patches 0020 and 0054).
++ * Desktop writes lumo-debug.log under the user data directory and reports abnormal exits through
++ * its debugger reporter; Android keeps the same idea on-device only: timestamped milestone lines
++ * in the app's private files directory, plus the last uncaught-exception stack trace, viewable
++ * and shareable from Settings. Nothing is ever sent anywhere automatically. Off by default;
++ * while off, nothing is recorded.
++ */
++@NullMarked
++public final class LumoDebugLog {
++    public static final String LOG_FILE_NAME = "lumo-debug.log";
++    public static final String CRASH_FILE_NAME = "lumo-crash.log";
++    private static final long MAX_LOG_BYTES = 256 * 1024;
++
++    private static boolean sCrashHandlerInstalled;
++    private static @Nullable Thread.UncaughtExceptionHandler sPreviousHandler;
++
++    private LumoDebugLog() {}
++
++    public static File logFile(Context context) {
++        return new File(context.getFilesDir(), LOG_FILE_NAME);
++    }
++
++    public static File crashFile(Context context) {
++        return new File(context.getFilesDir(), CRASH_FILE_NAME);
++    }
++
++    /**
++     * Records one milestone line, e.g. {@code 2026-12-29 06:46:25.123 [browser-start] succeeded
++     * onResume}. Best effort: a milestone must never take the browser down, so all errors are
++     * swallowed. Newlines are flattened so the log stays one line per milestone.
++     */
++    public static void recordMilestone(Context context, String feature, String phase, String detail) {
++        if (!LumoFeaturePrefs.debugLogEnabled(context)) return;
++        String line =
++                new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date())
++                        + " ["
++                        + flatten(feature)
++                        + "] "
++                        + flatten(phase)
++                        + (detail.isEmpty() ? "" : " " + flatten(detail))
++                        + "\n";
++        appendLine(context, logFile(context), line);
++    }
++
++    /**
++     * Installs the crash recorder (once). The previous handler is always chained, so the process
++     * still dies exactly as it would without this; the only addition is the on-device record.
++     * Recording itself still honours the off-by-default switch at crash time.
++     */
++    public static void installCrashHandler(Context context) {
++        if (sCrashHandlerInstalled) return;
++        sCrashHandlerInstalled = true;
++        Context appContext = context.getApplicationContext();
++        sPreviousHandler = Thread.getDefaultUncaughtExceptionHandler();
++        Thread.setDefaultUncaughtExceptionHandler(
++                (thread, throwable) -> {
++                    if (LumoFeaturePrefs.debugLogEnabled(appContext)) {
++                        StringBuilder record = new StringBuilder();
++                        record.append(
++                                        new SimpleDateFormat(
++                                                        "yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
++                                                .format(new Date()))
++                                .append(" [crash] thread=")
++                                .append(thread.getName())
++                                .append('\n');
++                        for (Throwable t = throwable; t != null; t = t.getCause()) {
++                            record.append(t).append('\n');
++                            for (StackTraceElement element : t.getStackTrace()) {
++                                record.append("    at ").append(element).append('\n');
++                            }
++                            if (t.getCause() != null) record.append("Caused by: ");
++                        }
++                        try {
++                            Files.write(
++                                    crashFile(appContext).toPath(),
++                                    record.toString().getBytes(StandardCharsets.UTF_8));
++                        } catch (IOException ignored) {
++                            // Best effort only; never mask the original crash.
++                        }
++                        recordMilestone(appContext, "crash", "failed", String.valueOf(throwable));
++                    }
++                    if (sPreviousHandler != null) {
++                        sPreviousHandler.uncaughtException(thread, throwable);
++                    }
++                });
++    }
++
++    /** Last {@code maxLines} lines of the milestone log, oldest first. */
++    public static List<String> readRecentLines(Context context, int maxLines) {
++        List<String> lines = readLines(logFile(context));
++        if (lines.size() > maxLines) {
++            return new ArrayList<>(lines.subList(lines.size() - maxLines, lines.size()));
++        }
++        return lines;
++    }
++
++    /** The recorded crash text, or empty when none was recorded. */
++    public static String readCrashRecord(Context context) {
++        try {
++            return new String(
++                    Files.readAllBytes(crashFile(context).toPath()), StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            return "";
++        }
++    }
++
++    /** Deletes both records. */
++    public static void clear(Context context) {
++        logFile(context).delete();
++        new File(context.getFilesDir(), LOG_FILE_NAME + ".old").delete();
++        crashFile(context).delete();
++    }
++
++    private static List<String> readLines(File file) {
++        try {
++            return Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            return new ArrayList<>();
++        }
++    }
++
++    private static synchronized void appendLine(Context context, File file, String line) {
++        try {
++            if (file.length() > MAX_LOG_BYTES) {
++                File old = new File(context.getFilesDir(), LOG_FILE_NAME + ".old");
++                old.delete();
++                file.renameTo(old);
++            }
++            try (FileWriter writer = new FileWriter(file, true)) {
++                writer.write(line);
++            }
++        } catch (IOException ignored) {
++            // Best effort only.
++        }
++    }
++
++    private static String flatten(String text) {
++        String flat = text.replace('\n', ' ').replace('\r', ' ');
++        return flat.length() > 300 ? flat.substring(0, 300) : flat;
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoDebugLogSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoDebugLogSettings.java
+new file mode 100644
+index 0000000..5c89f9e
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoDebugLogSettings.java
+@@ -0,0 +1,137 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.os.Bundle;
++import android.widget.Toast;
++
++import androidx.preference.PreferenceCategory;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.lumo.LumoDebugLog;
++import org.chromium.chrome.browser.lumo.LumoFeaturePrefs;
++import org.chromium.components.browser_ui.settings.ChromeBasePreference;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++
++import java.util.List;
++
++/**
++ * Debug log settings (Android port of Lumo desktop patches 0020 and 0054): the on/off switch
++ * (off by default), the recent milestone lines, the last crash record, and share/clear actions.
++ * Everything stays on the device; sharing only happens when the user taps it.
++ */
++@NullMarked
++public class LumoDebugLogSettings extends ChromeBaseSettingsFragment {
++    private static final String KEY_ENABLED = "lumo_debug_log_enabled";
++    private static final String KEY_SHARE = "lumo_debug_log_share";
++    private static final String KEY_CLEAR = "lumo_debug_log_clear";
++    private static final String KEY_LINES = "lumo_debug_log_lines";
++
++    private @Nullable PreferenceCategory mLinesCategory;
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_debug_log_preferences);
++        getActivity().setTitle(R.string.lumo_debug_log_title);
++
++        SharedPreferences prefs = LumoFeaturePrefs.prefs(getContext());
++        ChromeSwitchPreference enabled = (ChromeSwitchPreference) findPreference(KEY_ENABLED);
++        assert enabled != null;
++        enabled.setChecked(LumoFeaturePrefs.debugLogEnabled(getContext()));
++        enabled.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    prefs.edit()
++                            .putBoolean(
++                                    LumoFeaturePrefs.KEY_DEBUG_LOG, (Boolean) newValue)
++                            .apply();
++                    if ((Boolean) newValue) {
++                        LumoDebugLog.installCrashHandler(getContext());
++                        LumoDebugLog.recordMilestone(
++                                getContext(), "debug-log", "succeeded", "enabled in settings");
++                    }
++                    refreshLines();
++                    return true;
++                });
++
++        ChromeBasePreference share = (ChromeBasePreference) findPreference(KEY_SHARE);
++        assert share != null;
++        share.setOnPreferenceClickListener(
++                preference -> {
++                    String text = buildShareText();
++                    if (text.isEmpty()) {
++                        Toast.makeText(
++                                        getContext(),
++                                        R.string.lumo_debug_log_empty,
++                                        Toast.LENGTH_SHORT)
++                                .show();
++                        return true;
++                    }
++                    Intent intent = new Intent(Intent.ACTION_SEND);
++                    intent.setType("text/plain");
++                    intent.putExtra(Intent.EXTRA_SUBJECT, LumoDebugLog.LOG_FILE_NAME);
++                    intent.putExtra(Intent.EXTRA_TEXT, text);
++                    startActivity(
++                            Intent.createChooser(
++                                    intent, getString(R.string.lumo_debug_log_share_title)));
++                    return true;
++                });
++
++        ChromeBasePreference clear = (ChromeBasePreference) findPreference(KEY_CLEAR);
++        assert clear != null;
++        clear.setOnPreferenceClickListener(
++                preference -> {
++                    LumoDebugLog.clear(getContext());
++                    refreshLines();
++                    return true;
++                });
++
++        mLinesCategory = (PreferenceCategory) findPreference(KEY_LINES);
++        refreshLines();
++    }
++
++    private String buildShareText() {
++        StringBuilder text = new StringBuilder();
++        for (String line : LumoDebugLog.readRecentLines(getContext(), 500)) {
++            text.append(line).append('\n');
++        }
++        String crash = LumoDebugLog.readCrashRecord(getContext());
++        if (!crash.isEmpty()) {
++            text.append('\n').append(crash);
++        }
++        return text.toString().trim();
++    }
++
++    private void refreshLines() {
++        if (mLinesCategory == null) return;
++        mLinesCategory.removeAll();
++        List<String> lines = LumoDebugLog.readRecentLines(getContext(), 100);
++        String crash = LumoDebugLog.readCrashRecord(getContext());
++        if (lines.isEmpty() && crash.isEmpty()) {
++            ChromeBasePreference row = new ChromeBasePreference(getContext());
++            row.setTitle(R.string.lumo_debug_log_empty);
++            row.setSelectable(false);
++            mLinesCategory.addPreference(row);
++            return;
++        }
++        if (!crash.isEmpty()) {
++            ChromeBasePreference row = new ChromeBasePreference(getContext());
++            row.setTitle(R.string.lumo_debug_log_crash_title);
++            row.setSummary(crash.length() > 500 ? crash.substring(0, 500) + "…" : crash);
++            row.setSelectable(false);
++            mLinesCategory.addPreference(row);
++        }
++        for (String line : lines) {
++            ChromeBasePreference row = new ChromeBasePreference(getContext());
++            row.setTitle(line);
++            row.setSelectable(false);
++            mLinesCategory.addPreference(row);
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index c9e27af..02109f9 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -9018,6 +9018,37 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         <ph name="EXTENSION_NAME">$1<ex>GitHub 日本語化</ex></ph> の更新を確認できませんでした（<ph name="DETAIL">$2<ex>not newer</ex></ph>）。現在のバージョンのままにしています。
+       </message>
+ 
++      <message name="IDS_LUMO_DEBUG_LOG_TITLE" desc="Title of the Lumo debug log settings screen (Android port of desktop patches 0020/0054).">
++        デバッグログ
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_SUMMARY" desc="Summary of the Lumo debug log entry on the main settings screen.">
++        起動の記録と異常終了の記録を端末内だけに残します
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_ENABLED_TITLE" desc="Label of the debug log on/off toggle.">
++        デバッグログを有効にする
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_ENABLED_SUMMARY" desc="Description of the debug log toggle.">
++        既定では無効です。有効にすると起動の節目と異常終了時のスタックトレースを端末内だけに記録します。外部へ自動送信はしません
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_SHARE_TITLE" desc="Share action for the debug log.">
++        デバッグログを共有
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_SHARE_SUMMARY" desc="Description of the debug log share action.">
++        記録をテキストとして共有します（タップしたときだけ）
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_CLEAR_TITLE" desc="Clear action for the debug log.">
++        記録を削除
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_LINES_TITLE" desc="Heading of the recent debug log lines.">
++        最近の記録
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_EMPTY" desc="Shown when no debug log has been recorded.">
++        まだ記録がありません
++      </message>
++      <message name="IDS_LUMO_DEBUG_LOG_CRASH_TITLE" desc="Heading of the last crash record.">
++        最後の異常終了
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
