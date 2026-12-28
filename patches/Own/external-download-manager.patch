@@ -123,15 +123,15 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/download/Downlo
 diff --git a/chrome/browser/download/android/download_controller.cc b/chrome/browser/download/android/download_controller.cc
 --- a/chrome/browser/download/android/download_controller.cc
 +++ b/chrome/browser/download/android/download_controller.cc
-@@ -419,6 +419,51 @@
+@@ -419,6 +419,52 @@
  }
  
  void DownloadController::OnDownloadStarted(DownloadItem* download_item) {
 +  {
 +    // Only offer ordinary, user-visible downloads to another app. Internal
 +    // downloads must stay here: transient/temporary items (inline PDF),
-+    // save-package and offline pages, extension-API and installer downloads
-+    // (their callers expect a completion result and a chosen filename),
++    // save-package and offline pages, extension-API/installer and .crx
++    // downloads (callers expect a completion result / install prompt),
 +    // downloads with a forced path or a Save-As prompt (the user already
 +    // picked where the file goes), and anything already interrupted,
 +    // blocked, complete, or dangerous (the warning / Safe Browsing scan in
@@ -149,6 +149,7 @@ diff --git a/chrome/browser/download/android/download_controller.cc b/chrome/bro
 +        !download_item->IsTransient() && !download_item->IsTemporary() &&
 +        !download_item->IsSavePackageDownload() &&
 +        !download_item->IsDangerous() && !download_item->IsFromExternalApp() &&
++        download_item->GetMimeType() != "application/x-chrome-extension" &&
 +        download_item->GetTargetDisposition() !=
 +            DownloadItem::TARGET_DISPOSITION_PROMPT &&
 +        download_item->GetForcedFilePath().empty() &&
