@@ -236,6 +236,7 @@ jobs:
     needs: [part-01, part-02, part-03, part-04, part-05, part-06, part-07, part-08]
     if: ${{ always() && contains(needs.*.outputs.status, 'completed') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -250,9 +251,14 @@ jobs:
     # A relay that is still 'running' after part-08 must fail loudly:
     # without this job the reusable workflow concluded success with no
     # release artifact, no publish and no failure notification.
-    needs: [part-01, part-02, part-03, part-04, part-05, part-06, part-07, part-08]
+    # prep is in needs on purpose: when prep fails every part is
+    # skipped (no failure among the parts, nothing completed), so
+    # without prep here this job also failed with the misleading
+    # "relay exhausted" message on top of the real prep failure.
+    needs: [prep, part-01, part-02, part-03, part-04, part-05, part-06, part-07, part-08]
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.outputs.status, 'completed') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - shell: bash
         run: |
