@@ -1,0 +1,346 @@
+subject: Thorium2024 Android: convenience/extension defaults
+
+- disable-feature-promos: in-product help promos never show.
+- allow_manifest_v2_extensions: MV2 extensions are not disabled by
+  the deprecation handler and no MV2 deprecation warning is emitted
+  (uBlock Origin MV2 keeps working on Android extensions).
+- keep-expired-flags: expired chrome://flags entries stay visible
+  with an EXPIRED note instead of disappearing.
+- enable-saving-pages-from-all-schemes (shared parts only; the
+  desktop browser_commands hunk is dropped): offline pages can be
+  saved from any valid URL scheme, not only http/https.
+- dom-distiller-reader-mode (CSS only): Material Icons font fix in
+  distilled pages. The --reader-mode switch hunk is not ported;
+  Android reader mode entry stays upstream.
+- enable-xnnpack-arm-fp16-vector: XNNPACK ARM FP16 vector kernels
+  on (on-device ML inference speed on arm64).
+---
+diff --git a/components/user_education/common/feature_promo/impl/feature_promo_controller_impl.cc b/components/user_education/common/feature_promo/impl/feature_promo_controller_impl.cc
+index 743b01a6fe87f..eca37e0fba36d 100644
+--- a/components/user_education/common/feature_promo/impl/feature_promo_controller_impl.cc
++++ b/components/user_education/common/feature_promo/impl/feature_promo_controller_impl.cc
+@@ -231,15 +231,8 @@ FeaturePromoResult FeaturePromoControllerImpl::CanShowPromo(
+   if (!spec) {
+     return FeaturePromoResult::kError;
+   }
+-  auto result = private_->queues.CanShow(*spec, params, context);
+-  if (result &&
+-      !private_->tracker_->WouldTriggerHelpUI(
+-          *params.feature, base::PassKey<FeaturePromoControllerImpl>())) {
+-    // This can happen if a non-IPH promo is showing.
+-    // These are strongly advised against but they can happen.
+-    result = FeaturePromoResult::kBlockedByConfig;
+-  }
+-  return result;
++  // Never show annoying promos in Thorium.
++  return FeaturePromoResult::kBlockedByConfig;
+ }
+ 
+ void FeaturePromoControllerImpl::MaybeShowStartupPromo(
+@@ -268,47 +261,12 @@ void FeaturePromoControllerImpl::MaybeShowPromo(
+     return;
+   }
+ 
+-  if (current_promo() &&
+-      current_promo()->iph_feature() == &params.feature.get()) {
+-    PostShowPromoResult(*params.feature,
+-                        std::move(params.show_promo_result_callback),
+-                        FeaturePromoResult::kAlreadyQueued);
+-    return;
+-  }
+-
+-  // If the context is not valid, it should abort immediately.
+-  if (!context->IsValid()) {
+-    PostShowPromoResult(*params.feature,
+-                        std::move(params.show_promo_result_callback),
+-                        FeaturePromoResult::kAnchorNotVisible);
+-    return;
+-  }
+-
+-  params.show_promo_result_callback = base::BindOnce(
+-      [](base::WeakPtr<FeaturePromoControllerImpl> controller,
+-         std::string feature_name,
+-         FeaturePromoController::ShowPromoResultCallback callback,
+-         FeaturePromoResult result) {
+-        if (controller && !result) {
+-          if (result == FeaturePromoResult::kTimedOut &&
+-              (controller->current_promo() ||
+-               controller->bubble_factory_registry()->is_any_bubble_showing() ||
+-               controller->private_->messaging_coordinator
+-                   .IsBlockedByExternalPromo())) {
+-            result = FeaturePromoResult::kBlockedByPromo;
+-          }
+-          controller->RecordPromoNotShown(feature_name.c_str(),
+-                                          *result.failure());
+-        }
+-        if (callback) {
+-          std::move(callback).Run(result);
+-        }
+-      },
+-      weak_ptr_factory_.GetWeakPtr(), params.feature->name,
+-      std::move(params.show_promo_result_callback));
+-
+-  private_->queues.TryToQueue(*spec, std::move(params), std::move(context));
+-  MaybePostUpdate();
++  // Never show annoying promos in Thorium.
++  RecordPromoNotShown(params.feature->name,
++                      FeaturePromoResult::kBlockedByConfig);
++  PostShowPromoResult(*params.feature,
++                      std::move(params.show_promo_result_callback),
++                      FeaturePromoResult::kBlockedByConfig);
+ }
+ 
+ void FeaturePromoControllerImpl::MaybeShowPromoForDemoPage(
+@@ -322,16 +280,12 @@ void FeaturePromoControllerImpl::MaybeShowPromoForDemoPage(
+     return;
+   }
+ 
+-  if (auto* const feature = GetCurrentPromoFeature()) {
+-    // Note that overriding for promo or precedence doesn't trigger an update.
+-    EndPromo(*feature, FeaturePromoClosedReason::kOverrideForDemo);
+-  }
+-  private_->demo_queue.FailAll(FeaturePromoResult::kCanceled);
+-  private_->demo_queue.TryToQueue(*spec, std::move(params), std::move(context));
+-
+-  // This can happen immediately since the message to show the promo will come
+-  // in on a (mostly) fresh call stack.
+-  UpdateQueuesAndMaybeShowPromo();
++  // Never show annoying promos in Thorium.
++  RecordPromoNotShown(params.feature->name,
++                      FeaturePromoResult::kBlockedByConfig);
++  PostShowPromoResult(*params.feature,
++                      std::move(params.show_promo_result_callback),
++                      FeaturePromoResult::kBlockedByConfig);
+ }
+ 
+ bool FeaturePromoControllerImpl::IsPromoQueued(
+diff --git a/chrome/browser/extensions/api/developer_private/extension_info_generator.cc b/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
+index d4ef0e322ba66..d9411184eb2d6 100644
+--- a/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
++++ b/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
+@@ -49,7 +49,6 @@
+ #include "extensions/browser/icon_util.h"
+ #include "extensions/browser/image_loader.h"
+ #include "extensions/browser/managed_installation_mode.h"
+-#include "extensions/browser/manifest_v2_handler.h"
+ #include "extensions/browser/path_util.h"
+ #include "extensions/browser/permissions/site_permissions_helper.h"
+ #include "extensions/browser/shared_module_service.h"
+@@ -60,7 +59,6 @@
+ #include "extensions/common/command.h"
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/extension_set.h"
+-#include "extensions/common/extension_urls.h"
+ #include "extensions/common/install_warning.h"
+ #include "extensions/common/manifest.h"
+ #include "extensions/common/manifest_handlers/background_info.h"
+@@ -897,17 +895,6 @@ void ExtensionInfoGenerator::FillExtensionInfo(const Extension& extension,
+         toolbar_actions_model->IsActionPinned(extension.id());
+   }
+ 
+-  // MV2 deprecation.
+-  ManifestV2Handler* mv2_handler = ManifestV2Handler::Get(profile);
+-  CHECK(mv2_handler);
+-  info.is_affected_by_mv2_deprecation =
+-      mv2_handler->IsExtensionAffected(extension);
+-  if (info.web_store_url.length() > 0) {
+-    info.recommendations_url =
+-        extension_urls::GetNewWebstoreItemRecommendationsUrl(extension.id())
+-            .spec();
+-  }
+-
+   info.can_upload_as_account_extension =
+       AccountExtensionTracker::Get(profile)->CanUploadAsAccountExtension(
+           extension);
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 0513e23fd14fd..1c8685d90cafa 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -506,9 +506,7 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+       "enableUserPermittedSites",
+       base::FeatureList::IsEnabled(
+           extensions_features::kExtensionsMenuAccessControlWithPermittedSites));
+-  source->AddBoolean(
+-      "safetyHubThreeDotDetails",
+-      base::FeatureList::IsEnabled(features::kSafetyHubThreeDotDetails));
++  source->AddBoolean("safetyHubThreeDotDetails", false);
+   source->AddBoolean("enableGlobalScopedShortcuts", IsGlobalShortcutEnabled());
+   source->AddBoolean(
+       "isolatedModeEnabled",
+diff --git a/extensions/browser/manifest_v2_handler.cc b/extensions/browser/manifest_v2_handler.cc
+index 5841d3dfbc888..e0fb4e06b97bc 100644
+--- a/extensions/browser/manifest_v2_handler.cc
++++ b/extensions/browser/manifest_v2_handler.cc
+@@ -109,12 +109,7 @@ bool ManifestV2HandlerFactory::ServiceIsCreatedWithBrowserContext() const {
+ 
+ // Returns true if legacy extensions should be disabled.
+ bool ShouldDisableLegacyExtensions() {
+-  if (g_allow_mv2_for_testing) {
+-    // We allow legacy MV2 extensions for testing purposes.
+-    return false;
+-  }
+-
+-  return true;
++  return false;
+ }
+ 
+ }  // namespace
+diff --git a/extensions/common/extension.cc b/extensions/common/extension.cc
+index 28a3cac3756c7..471422ff9c9e5 100644
+--- a/extensions/common/extension.cc
++++ b/extensions/common/extension.cc
+@@ -97,12 +97,6 @@ bool IsManifestSupported(int manifest_version,
+   // Supported versions are always safe.
+   if (manifest_version >= kMinimumSupportedManifestVersion &&
+       manifest_version <= kMaximumSupportedManifestVersion) {
+-    // Emit a warning for unpacked extensions on Manifest V2 warning that
+-    // MV2 is deprecated.
+-    if (type == Manifest::Type::kExtension && manifest_version == 2 &&
+-        Manifest::IsUnpackedLocation(location)) {
+-      *warning = errors::kManifestV2IsDeprecatedWarning;
+-    }
+     return true;
+   }
+ 
+diff --git a/components/webui/flags/flags_state.cc b/components/webui/flags/flags_state.cc
+index 6eff2e51a48fc..c4d57e0797f8a 100644
+--- a/components/webui/flags/flags_state.cc
++++ b/components/webui/flags/flags_state.cc
+@@ -28,6 +28,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/unexpire_flags.h"
+ #include "components/variations/field_trial_config/field_trial_util.h"
+ #include "components/variations/variations_associated_data.h"
+ #include "components/variations/variations_switches.h"
+@@ -702,14 +703,19 @@ void FlagsState::GetFlagFeatureEntries(
+   int current_platform = GetCurrentPlatform();
+ 
+   for (const FeatureEntry& entry : feature_entries_) {
++    std::string desc = entry.visible_description;
+     if (skip_feature_entry.Run(entry)) {
+-      continue;
++      if (flags::IsFlagExpired(flags_storage, entry.internal_name)) {
++        desc.insert(0, "!!! NOTE: THIS FLAG IS EXPIRED AND MAY STOP FUNCTIONING OR BE REMOVED SOON !!! ");
++      } else {
++        continue;
++      }
+     }
+ 
+     base::DictValue data;
+     data.Set("internal_name", entry.internal_name);
+     data.Set("name", entry.visible_name);
+-    data.Set("description", entry.visible_description);
++    data.Set("description", desc);
+ 
+     base::ListValue supported_platforms;
+     AddOsStrings(entry.supported_platforms, &supported_platforms);
+@@ -1121,7 +1127,9 @@ bool FlagsState::IsSupportedFeature(const FlagsStorage* storage,
+       continue;
+     }
+     if (delegate_ && delegate_->ShouldExcludeFlag(storage, entry)) {
+-      continue;
++      if (!flags::IsFlagExpired(storage, entry.internal_name)) {
++        continue;
++      }
+     }
+     return true;
+   }
+diff --git a/components/offline_pages/core/offline_page_model.cc b/components/offline_pages/core/offline_page_model.cc
+index cbeac3f80bd8b..55a2b4bbacbf2 100644
+--- a/components/offline_pages/core/offline_page_model.cc
++++ b/components/offline_pages/core/offline_page_model.cc
+@@ -21,7 +21,7 @@ OfflinePageModel::SavePageParams::~SavePageParams() = default;
+ 
+ // static
+ bool OfflinePageModel::CanSaveURL(const GURL& url) {
+-  return url.is_valid() && url.SchemeIsHTTPOrHTTPS();
++  return url.is_valid();
+ }
+ 
+ OfflinePageModel::OfflinePageModel() = default;
+diff --git a/content/common/url_schemes.cc b/content/common/url_schemes.cc
+index 225e017909b88..f2eab738b0381 100644
+--- a/content/common/url_schemes.cc
++++ b/content/common/url_schemes.cc
+@@ -24,13 +24,22 @@ namespace {
+ bool g_registered_url_schemes = false;
+ 
+ const char* const kDefaultSavableSchemes[] = {
++  url::kAboutScheme,
++  url::kBlobScheme,
++  url::kContentScheme,
+   url::kHttpScheme,
+   url::kHttpsScheme,
+   url::kFileScheme,
+   url::kFileSystemScheme,
++  url::kFtpScheme,
+   kChromeDevToolsScheme,
+   kChromeUIScheme,
+-  url::kDataScheme
++  url::kDataScheme,
++  url::kJavaScriptScheme,
++  url::kMailToScheme,
++  url::kWsScheme,
++  url::kWssScheme,
++  kViewSourceScheme
+ };
+ 
+ // These lists are lazily initialized below and are leaked on shutdown to
+diff --git a/content/public/common/url_utils.cc b/content/public/common/url_utils.cc
+index 5812b103a6c12..53d6130007fe1 100644
+--- a/content/public/common/url_utils.cc
++++ b/content/public/common/url_utils.cc
+@@ -45,11 +45,7 @@ bool HasWebUIOrigin(const url::Origin& origin) {
+ }
+ 
+ bool IsSavableURL(const GURL& url) {
+-  for (auto& scheme : GetSavableSchemes()) {
+-    if (url.SchemeIs(scheme))
+-      return true;
+-  }
+-  return false;
++  return true;
+ }
+ 
+ bool IsURLHandledByNetworkStack(const GURL& url) {
+diff --git a/components/dom_distiller/core/css/distilledpage_common.css b/components/dom_distiller/core/css/distilledpage_common.css
+index 570369d1febfe..f80502ac392de 100644
+--- a/components/dom_distiller/core/css/distilledpage_common.css
++++ b/components/dom_distiller/core/css/distilledpage_common.css
+@@ -26,6 +26,12 @@
+   box-sizing: border-box;
+ }
+ 
++/* Material Icons rendering fix */
++.material-icons {
++  font-family: Material Icons;
++  font-style: normal !important;
++}
++
+ /* Remove all margins and padding from certain element and add word wrap. */
+ 
+ blockquote,
+@@ -282,7 +288,7 @@ video::-webkit-media-controls-fullscreen-button {
+ /* Iframe sizing. */
+ .youtubeContainer {
+   height: 0;
+-  /* This is the perecnt height of a standard HD video. */
++  /* This is the percent height of a standard HD video. */
+   padding-bottom: 56.25%;
+   position: relative;
+   width: 100%;
+diff --git a/third_party/xnnpack/build_defs.gni b/third_party/xnnpack/build_defs.gni
+index f12e9c7714e31..d3ac4c29feda1 100644
+--- a/third_party/xnnpack/build_defs.gni
++++ b/third_party/xnnpack/build_defs.gni
+@@ -16,7 +16,7 @@ xnn_defines = [
+   "XNN_ENABLE_SSSE3=1",
+   "XNN_ENABLE_SSE41=1",
+   "XNN_ENABLE_ARM_FP16_SCALAR=0",
+-  "XNN_ENABLE_ARM_FP16_VECTOR=0",
++  "XNN_ENABLE_ARM_FP16_VECTOR=1",
+   "XNN_ENABLE_ARM_BF16=0",
+ ]
+ 
