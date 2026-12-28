@@ -1,0 +1,474 @@
+subject: Add memory saver with fastest tier, default on (Android port of desktop 0021/0033)
+
+Android tab-discard policy for memory saver: a periodic check
+discards background tabs idle longer than the chosen tier through
+Tab.discard() (the tab stays in the strip and reloads when
+revisited). On by default with the medium tier (desktop patch
+0033), including the Lumo fastest tier of about 4 minutes (desktop
+patch 0021). Settings > Memory saver holds the switch and tier
+list. Pinned, loading, native-page and incognito tabs are left
+alone. Also adds the shared LumoFeaturePrefs store and the
+discard helpers the tab-discard menu patch builds on.
+---
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 69559f0..0baa223 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -670,6 +670,7 @@ chrome_java_resources = [
+   "java/res/xml/homepage_preferences.xml",
+   "java/res/xml/legal_information_preferences.xml",
+   "java/res/xml/lumo_sync_diagnostics_preferences.xml",
++  "java/res/xml/lumo_memory_saver_preferences.xml",
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+   "java/res/xml/personalize_google_services_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index eea1f02..df1e1b2 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -37,6 +37,8 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoTabGroupSession.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+@@ -1100,6 +1102,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/settings/SettingsContainmentHelper.java",
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
++  "java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/MainSettings.java",
+diff --git a/chrome/android/java/res/xml/lumo_memory_saver_preferences.xml b/chrome/android/java/res/xml/lumo_memory_saver_preferences.xml
+new file mode 100644
+index 0000000..ff758fe
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_memory_saver_preferences.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_memory_saver_enabled"
++        android:title="@string/lumo_memory_saver_enabled_title"
++        android:summary="@string/lumo_memory_saver_enabled_summary"
++        android:persistent="false" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_memory_saver_tiers"
++        android:title="@string/lumo_memory_saver_tiers_title" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 1cd254e..0d15fbd 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -143,5 +143,11 @@ found in the LICENSE file.
+         android:order="32"
+         android:title="@string/lumo_sync_diag_title"
+         android:summary="@string/lumo_sync_diag_summary"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoMemorySaverSettings"
++        android:key="lumo_memory_saver"
++        android:order="33"
++        android:title="@string/lumo_memory_saver_title"
++        android:summary="@string/lumo_memory_saver_summary"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index d81d4a5..f00bb80 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -6100,6 +6100,10 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+     public void onResume() {
+         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onResume")) {
+             super.onResume();
++            // Lumo memory saver (desktop patches 0021/0033): periodic
++            // background-tab discard check, on by default.
++            org.chromium.chrome.browser.lumo.LumoMemorySaver.start(
++                    this, () -> getCurrentTabModel());
+         }
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java
+new file mode 100644
+index 0000000..f79b707
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java
+@@ -0,0 +1,86 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.chromium.build.annotations.NullMarked;
++
++/**
++ * Small on-device preferences for Lumo Android features that are read from UI code without a
++ * profile handy (tab strip, app menu). Stored in the app's private SharedPreferences; nothing
++ * leaves the device and no personal defaults are baked in.
++ */
++@NullMarked
++public final class LumoFeaturePrefs {
++    private static final String PREFS_NAME = "lumo_android_features";
++
++    // Memory saver (desktop patches 0021/0033): on by default, medium tier.
++    public static final String KEY_MEMORY_SAVER_ENABLED = "memory_saver_enabled";
++    public static final String KEY_MEMORY_SAVER_TIER = "memory_saver_tier";
++    public static final int TIER_CONSERVATIVE = 0;
++    public static final int TIER_MEDIUM = 1;
++    public static final int TIER_AGGRESSIVE = 2;
++    public static final int TIER_LUMO_FASTEST = 3;
++
++    // Double-tap a tab to close it (desktop patch 0035): off by default.
++    public static final String KEY_DOUBLE_TAP_CLOSE = "double_tap_close_tab";
++
++    // Show the close button on a hovered inactive tab (desktop patch 0041): on by default.
++    public static final String KEY_HOVER_CLOSE = "hover_show_close_button";
++
++    // Restore-closed-tab menu button (desktop patch 0034): off by default.
++    public static final String KEY_RESTORE_TAB_BUTTON = "restore_tab_button";
++
++    // Debug log / crash record (desktop patches 0020/0054): off by default, device only.
++    public static final String KEY_DEBUG_LOG = "debug_log_enabled";
++
++    private LumoFeaturePrefs() {}
++
++    public static SharedPreferences prefs(Context context) {
++        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    public static boolean memorySaverEnabled(Context context) {
++        return prefs(context).getBoolean(KEY_MEMORY_SAVER_ENABLED, true);
++    }
++
++    public static int memorySaverTier(Context context) {
++        return prefs(context).getInt(KEY_MEMORY_SAVER_TIER, TIER_MEDIUM);
++    }
++
++    /** Idle time after which a background tab is discarded, per tier. */
++    public static long memorySaverIdleMillis(Context context) {
++        switch (memorySaverTier(context)) {
++            case TIER_CONSERVATIVE:
++                return 120L * 60 * 1000;
++            case TIER_AGGRESSIVE:
++                return 5L * 60 * 1000;
++            case TIER_LUMO_FASTEST:
++                // Lumo fastest tier (desktop patch 0021): about 4 minutes.
++                return 4L * 60 * 1000;
++            case TIER_MEDIUM:
++            default:
++                return 30L * 60 * 1000;
++        }
++    }
++
++    public static boolean doubleTapCloseEnabled(Context context) {
++        return prefs(context).getBoolean(KEY_DOUBLE_TAP_CLOSE, false);
++    }
++
++    public static boolean hoverCloseEnabled(Context context) {
++        return prefs(context).getBoolean(KEY_HOVER_CLOSE, true);
++    }
++
++    public static boolean restoreTabButtonEnabled(Context context) {
++        return prefs(context).getBoolean(KEY_RESTORE_TAB_BUTTON, false);
++    }
++
++    public static boolean debugLogEnabled(Context context) {
++        return prefs(context).getBoolean(KEY_DEBUG_LOG, false);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java
+new file mode 100644
+index 0000000..e877216
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java
+@@ -0,0 +1,125 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++
++import java.lang.ref.WeakReference;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.function.Supplier;
++
++/**
++ * Memory saver (Android port of Lumo desktop patches 0021 and 0033). Desktop discards tabs
++ * through the performance manager; Android tabs discard in place through {@link Tab#discard()},
++ * so the policy here is a small periodic check: background tabs that have not been selected for
++ * longer than the chosen tier are discarded (closed tabs are never touched, and the tab stays in
++ * the strip and reloads when revisited). On by default with the medium tier, like desktop; the
++ * Lumo fastest tier discards after about 4 minutes.
++ */
++@NullMarked
++public final class LumoMemorySaver {
++    private static final long CHECK_INTERVAL_MS = 60_000;
++
++    private static final Handler HANDLER = new Handler(Looper.getMainLooper());
++    private static final Map<Integer, Long> LAST_ACTIVE_MS = new HashMap<>();
++    private static @Nullable WeakReference<Activity> sActivity;
++    private static @Nullable Supplier<TabModel> sModelSupplier;
++    private static boolean sRunning;
++
++    private static final Runnable CHECK =
++            new Runnable() {
++                @Override
++                public void run() {
++                    checkOnce();
++                    if (sRunning) {
++                        HANDLER.postDelayed(this, CHECK_INTERVAL_MS);
++                    }
++                }
++            };
++
++    private LumoMemorySaver() {}
++
++    /** Starts (or refreshes) the periodic check. Safe to call on every resume. */
++    public static void start(Activity activity, Supplier<TabModel> modelSupplier) {
++        sActivity = new WeakReference<>(activity);
++        sModelSupplier = modelSupplier;
++        if (!sRunning) {
++            sRunning = true;
++            HANDLER.postDelayed(CHECK, CHECK_INTERVAL_MS);
++        }
++    }
++
++    /**
++     * Discards one tab without closing it. Returns false when the tab cannot be discarded (already
++     * frozen/discarded, pinned, loading, or a native page). Callers must not pass the selected
++     * tab; {@link #discardCurrentTab} handles that case by moving selection first.
++     */
++    public static boolean discardTab(Tab tab) {
++        if (tab.isDestroyed()
++                || tab.isClosing()
++                || tab.isFrozen()
++                || tab.getIsPinned()
++                || tab.isLoading()
++                || tab.isNativePage()
++                || tab.getWebContents() == null) {
++            return false;
++        }
++        tab.discard();
++        return true;
++    }
++
++    /**
++     * Discards the model's selected tab (manual form, desktop patch 0042): selection moves to a
++     * neighbouring tab first, like desktop; when it is the only tab there is nowhere to move, so
++     * nothing happens and false is returned.
++     */
++    public static boolean discardCurrentTab(TabModel model) {
++        int index = model.index();
++        Tab current = index >= 0 ? model.getTabAt(index) : null;
++        if (current == null || model.getCount() < 2) return false;
++        int neighbour = index + 1 < model.getCount() ? index + 1 : index - 1;
++        org.chromium.chrome.browser.tabmodel.TabModelUtils.setIndex(model, neighbour);
++        return discardTab(current);
++    }
++
++    private static void checkOnce() {
++        Activity activity = sActivity == null ? null : sActivity.get();
++        Supplier<TabModel> supplier = sModelSupplier;
++        if (activity == null || supplier == null) return;
++        if (!LumoFeaturePrefs.memorySaverEnabled(activity)) return;
++        TabModel model = supplier.get();
++        if (model == null || model.isIncognito()) return;
++        long now = SystemClock.elapsedRealtime();
++        long idleLimit = LumoFeaturePrefs.memorySaverIdleMillis(activity);
++        int selectedIndex = model.index();
++        for (int i = 0; i < model.getCount(); i++) {
++            Tab tab = model.getTabAt(i);
++            if (tab == null) continue;
++            if (i == selectedIndex) {
++                LAST_ACTIVE_MS.put(tab.getId(), now);
++                continue;
++            }
++            Long lastActive = LAST_ACTIVE_MS.get(tab.getId());
++            if (lastActive == null) {
++                // First sighting counts as activity now, so restored tabs get a full tier
++                // interval before they can be discarded.
++                LAST_ACTIVE_MS.put(tab.getId(), now);
++                continue;
++            }
++            if (now - lastActive >= idleLimit && discardTab(tab)) {
++                LAST_ACTIVE_MS.put(tab.getId(), now);
++            }
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java
+new file mode 100644
+index 0000000..cbe69a4
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java
+@@ -0,0 +1,95 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.content.SharedPreferences;
++import android.os.Bundle;
++
++import androidx.preference.PreferenceCategory;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.lumo.LumoFeaturePrefs;
++import org.chromium.components.browser_ui.settings.ChromeBasePreference;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++
++/**
++ * Memory saver settings (Android port of Lumo desktop patches 0021 and 0033): an on/off switch
++ * (on by default) and the aggressiveness tier, including the Lumo fastest tier that discards a
++ * tab after about 4 minutes. Changes apply to the next periodic check; no restart is needed.
++ */
++@NullMarked
++public class LumoMemorySaverSettings extends ChromeBaseSettingsFragment {
++    private static final String KEY_ENABLED = "lumo_memory_saver_enabled";
++    private static final String KEY_TIERS = "lumo_memory_saver_tiers";
++
++    private static final int[] TIER_VALUES = {
++        LumoFeaturePrefs.TIER_CONSERVATIVE,
++        LumoFeaturePrefs.TIER_MEDIUM,
++        LumoFeaturePrefs.TIER_AGGRESSIVE,
++        LumoFeaturePrefs.TIER_LUMO_FASTEST,
++    };
++    private static final int[] TIER_TITLES = {
++        R.string.lumo_memory_saver_tier_conservative,
++        R.string.lumo_memory_saver_tier_medium,
++        R.string.lumo_memory_saver_tier_aggressive,
++        R.string.lumo_memory_saver_tier_fastest,
++    };
++    private static final int[] TIER_SUMMARIES = {
++        R.string.lumo_memory_saver_tier_conservative_summary,
++        R.string.lumo_memory_saver_tier_medium_summary,
++        R.string.lumo_memory_saver_tier_aggressive_summary,
++        R.string.lumo_memory_saver_tier_fastest_summary,
++    };
++
++    private @Nullable PreferenceCategory mTiersCategory;
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_memory_saver_preferences);
++        getActivity().setTitle(R.string.lumo_memory_saver_title);
++
++        SharedPreferences prefs = LumoFeaturePrefs.prefs(getContext());
++        ChromeSwitchPreference enabled = (ChromeSwitchPreference) findPreference(KEY_ENABLED);
++        assert enabled != null;
++        enabled.setChecked(LumoFeaturePrefs.memorySaverEnabled(getContext()));
++        enabled.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    prefs.edit()
++                            .putBoolean(
++                                    LumoFeaturePrefs.KEY_MEMORY_SAVER_ENABLED,
++                                    (Boolean) newValue)
++                            .apply();
++                    return true;
++                });
++
++        mTiersCategory = (PreferenceCategory) findPreference(KEY_TIERS);
++        refreshTiers();
++    }
++
++    private void refreshTiers() {
++        if (mTiersCategory == null) return;
++        mTiersCategory.removeAll();
++        int selected = LumoFeaturePrefs.memorySaverTier(getContext());
++        for (int i = 0; i < TIER_VALUES.length; i++) {
++            int tier = TIER_VALUES[i];
++            ChromeBasePreference row = new ChromeBasePreference(getContext());
++            row.setTitle((tier == selected ? "● " : "○ ") + getString(TIER_TITLES[i]));
++            row.setSummary(TIER_SUMMARIES[i]);
++            row.setOnPreferenceClickListener(
++                    preference -> {
++                        LumoFeaturePrefs.prefs(getContext())
++                                .edit()
++                                .putInt(LumoFeaturePrefs.KEY_MEMORY_SAVER_TIER, tier)
++                                .apply();
++                        refreshTiers();
++                        return true;
++                    });
++            mTiersCategory.addPreference(row);
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 8e4bd43..0005f10 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8909,6 +8909,46 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         タブグループを復元できませんでした
+       </message>
+ 
++      <message name="IDS_LUMO_MEMORY_SAVER_TITLE" desc="Title of the Lumo memory saver settings screen (Android port of desktop patches 0021/0033).">
++        メモリセーバー
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_SUMMARY" desc="Summary of the Lumo memory saver entry on the main settings screen.">
++        使っていないタブを非アクティブ化してメモリを節約します
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_ENABLED_TITLE" desc="Label of the memory saver on/off toggle.">
++        メモリセーバーを有効にする
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_ENABLED_SUMMARY" desc="Description of the memory saver toggle.">
++        タブは閉じられず、戻ったときに再読み込みされます。既定で有効です
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIERS_TITLE" desc="Heading of the memory saver aggressiveness tiers.">
++        非アクティブ化するまでの時間
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_CONSERVATIVE" desc="Conservative memory saver tier label.">
++        緩やか
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_CONSERVATIVE_SUMMARY" desc="Conservative tier description.">
++        タブが約2時間操作されなかったら非アクティブ化します
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_MEDIUM" desc="Medium memory saver tier label (default).">
++        中（既定）
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_MEDIUM_SUMMARY" desc="Medium tier description.">
++        タブが約30分間操作されなかったら非アクティブ化します
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_AGGRESSIVE" desc="Aggressive memory saver tier label.">
++        積極的
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_AGGRESSIVE_SUMMARY" desc="Aggressive tier description.">
++        タブが約5分間操作されなかったら非アクティブ化します
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_FASTEST" desc="Lumo fastest memory saver tier label (desktop patch 0021).">
++        最も速くタブを非アクティブ化します
++      </message>
++      <message name="IDS_LUMO_MEMORY_SAVER_TIER_FASTEST_SUMMARY" desc="Lumo fastest tier description.">
++        タブが約4分間操作されなかったら非アクティブ化します。最も多くのメモリを節約できます
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
