@@ -36,6 +36,10 @@ What is protected (real names, not this app's product slot):
   Identifiers, class names, pref keys, histogram names, URLs, the
   user agent and the chrome:// scheme are never touched: only
   message/string text nodes are edited.
+  One message is rewritten wholesale (NAME_REWRITES): the About
+  screen legal-information summary, from Google LLC copyright to
+  the Lumo copyright line plus a pointer to the open-source
+  license list.
 
 Usage: brand_pass.py <chromium-src-dir>
 Prints a summary; exits non-zero on any inconsistency.
@@ -74,6 +78,29 @@ NAME_EXCLUDES = frozenset({
     "IDS_ABOUT_VERSION_COPYRIGHT",
     "IDS_VERSION_UI_LICENSE",
 })
+
+# Messages rewritten wholesale rather than brand-swapped.  The
+# legal-information summary on the About screen must not claim
+# Google LLC copyright for this app: it carries the Lumo line
+# (same as desktop) and points at the open-source license list,
+# where the Chromium/base attributions stay untouched.  The year
+# placeholder is kept so the existing format call still works.
+# Translations get the same English legal line (legal text is not
+# machine-translated here).
+NAME_REWRITES = {
+    "IDS_LEGAL_INFORMATION_SUMMARY": (
+        "\n        Copyright \u00a9 2025\u2013"
+        '<ph name="year">%1$d<ex>2026</ex></ph> seasea1010. '
+        "All rights reserved. Chromium and other open-source "
+        "components are used under their respective licenses; "
+        "see Open source licenses.\n      ",
+        "Copyright \u00a9 2025\u2013"
+        '<ph name="YEAR" /> seasea1010. All rights reserved. '
+        "Chromium and other open-source components are used "
+        "under their respective licenses; see Open source "
+        "licenses.",
+    ),
+}
 
 # "Google Chrome" that plainly means this app (Android strings are
 # written for the Google flavor, so a few product-slot strings say
@@ -287,14 +314,19 @@ def brand_grd_files(src):
             google_too = name in GOOGLE_CHROME_AS_PRODUCT
             candidate = any(_has_brand(t) for t in nodes) or (
                 google_too and any(
-                    _GOOGLE_CHROME_RE.search(t) for t in nodes))
+                    _GOOGLE_CHROME_RE.search(t) for t in nodes)) or (
+                name in NAME_REWRITES)
             if not candidate or name in NAME_EXCLUDES or (
                     _is_attribution("".join(nodes))
                     and not any(_CHROME_RE.search(t) for t in nodes)):
                 final_ids.add(old_id)
                 continue
             body = text[body_start:end - len("</message>")]
-            new_body, n = _replace_brand(body, google_too)
+            if name in NAME_REWRITES:
+                new_body = NAME_REWRITES[name][0]
+                n = 0 if new_body == body else 1
+            else:
+                new_body, n = _replace_brand(body, google_too)
             if n == 0:
                 final_ids.add(old_id)
                 continue
@@ -302,7 +334,9 @@ def brand_grd_files(src):
             new_elem = ET.fromstring(new_seg.encode("utf-8"))
             new_content = _presentable(new_elem)
             new_id = _grit_message_id(new_content, meaning)
-            op = (new_id, google_too)
+            op = (new_id, google_too,
+                  NAME_REWRITES[name][1]
+                  if name in NAME_REWRITES else None)
             if old_id in id_ops and id_ops[old_id] != op:
                 raise BrandError(
                     f"{rel}: {name} re-keyed inconsistently")
@@ -314,7 +348,7 @@ def brand_grd_files(src):
                 text = text[:start] + new_seg + text[end:]
             path.write_bytes(text.encode("utf-8"))
             total += len(edits)
-    for old_id, (new_id, _g) in id_ops.items():
+    for old_id, (new_id, _g, _r) in id_ops.items():
         if new_id in known_ids and old_id != new_id:
             # New id already belongs to a different pre-existing
             # message; re-keying would steal its translations.
@@ -364,8 +398,11 @@ def brand_xtb_files(src, id_ops, final_ids):
                         last = m.end()
                         changed += 1
                 continue
-            new_id, google_too = id_ops[old_id]
-            new_body, _ = _replace_brand(body, google_too)
+            new_id, google_too, rewrite_xtb = id_ops[old_id]
+            if rewrite_xtb is not None:
+                new_body = rewrite_xtb
+            else:
+                new_body, _ = _replace_brand(body, google_too)
             out.append(text[last:m.start()])
             if old_id in final_ids:
                 # An unedited twin still uses the old id; keep the
@@ -509,9 +546,15 @@ def check_invariant(src):
                     _CHROME_RE.search(t) for t in nodes):
                 continue
             google_too = name in GOOGLE_CHROME_AS_PRODUCT
-            if any(_has_brand(t) for t in nodes) or (
-                    google_too and any(
-                        _GOOGLE_CHROME_RE.search(t) for t in nodes)):
+            if name in NAME_REWRITES and (
+                    "Google LLC" in "".join(nodes)
+                    or "seasea1010" not in "".join(nodes)):
+                remaining.append(f"{rel}: {name} (unrewritten)")
+            elif name not in NAME_REWRITES and (
+                    any(_has_brand(t) for t in nodes) or (
+                        google_too and any(
+                            _GOOGLE_CHROME_RE.search(t)
+                            for t in nodes))):
                 remaining.append(f"{rel}: {name}")
     return remaining
 
