@@ -1,0 +1,655 @@
+subject: Add Lumo Embed capture (desktop 0060 port)
+
+Android form of desktop patch 0060. The desktop form captures the
+parked browser window into shared memory; Android captures the whole
+display through MediaProjection and sends JPEG frame lines over the
+local socket (capture once / capture start [fps] / capture stop,
+frame jpeg <w> <h> <base64>, width capped at 1280, fps clamped to
+1-10). Consent is layered and cannot be bypassed: the Embed link must
+be enabled for the allowed app with its token (0059), the separate
+capture switch in the settings dialog must be on (off by default),
+the user must tap the capture-request notification, and the user must
+approve the MediaProjection system consent dialog. Android 14+ makes
+each consent single-use, so every capture session needs a fresh
+approval; silent capture is not possible and no workaround is
+attempted. The session service is promoted to a mediaProjection
+foreground service only after consent, and capture stops when the
+session closes, the switch is turned off, or the projection stops.
+If notifications are disabled for Lumo, capture cannot start
+(error consent_unavailable). Series: after
+lumo-embed-flag-and-session-android.
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 6af75d8..8020a2b 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -37,6 +37,8 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 438641b..0d5f892 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -74,6 +74,10 @@ by a child template that "extends" this file.
+     <uses-permission android:name="android.permission.CAPTURE_KEYBOARD" />
+     <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <!-- Lumo Embed capture (desktop patch 0060 port): the session
++         service is promoted to a mediaProjection foreground service
++         only after the MediaProjection system consent dialog. -->
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+     {% set enable_screen_capture = enable_screen_capture|default(0) %}
+@@ -1287,8 +1291,17 @@ by a child template that "extends" this file.
+              socket session service. Not exported; started only when the
+              user enables the link in settings. -->
+         <service android:name="org.chromium.chrome.browser.lumo.LumoEmbedService"
++            android:foregroundServiceType="mediaProjection"
+             android:exported="false"/>
+ 
++        <!-- Lumo Embed capture consent trampoline: reached only from
++             the capture-request notification; shows the MediaProjection
++             system consent dialog. -->
++        <activity android:name="org.chromium.chrome.browser.lumo.LumoEmbedCaptureActivity"
++            android:exported="false"
++            android:excludeFromRecents="true"
++            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
++
+         <service android:name="org.chromium.chrome.browser.app.bluetooth.BluetoothNotificationService"
+             android:exported="false"/>
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+index 6ad547a..1ea85ad 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+@@ -174,6 +174,7 @@ public final class LumoEmbed {
+      * No-op when disabled or already running.
+      */
+     public static void maybeStart(Context context) {
++        registerHandler(LumoEmbedCapture.getInstance());
+         if (!isEnabled(context) || LumoEmbedService.isRunning()) return;
+         context.startService(new Intent(context, LumoEmbedService.class));
+     }
+@@ -453,7 +454,18 @@ public final class LumoEmbed {
+                                 : R.string.lumo_embed_status_stopped);
+         layout.addView(status);
+ 
+-        // Capture/input sections are appended here by patches 0060/0061.
++        // Capture section (patch 0060): its own switch, off by
++        // default, on top of the link switch above. The system
++        // MediaProjection consent is still required per session.
++        CheckBox captureEnable = new CheckBox(activity);
++        captureEnable.setText(R.string.lumo_embed_capture_enable);
++        captureEnable.setChecked(LumoEmbedCapture.isCaptureEnabled(activity));
++        layout.addView(captureEnable);
++        TextView captureMessage = new TextView(activity);
++        captureMessage.setText(R.string.lumo_embed_capture_message);
++        layout.addView(captureMessage);
++
++        // Input section is appended here by patch 0061.
+ 
+         ScrollView scroll = new ScrollView(activity);
+         scroll.addView(layout);
+@@ -516,6 +528,8 @@ public final class LumoEmbed {
+                                     .putBoolean(KEY_ENABLED, enable.isChecked())
+                                     .putString(KEY_ALLOWED_PACKAGE, pkg)
+                                     .commit();
++                            LumoEmbedCapture.setCaptureEnabled(
++                                    activity, captureEnable.isChecked());
+                             if (enable.isChecked()) {
+                                 requestNotificationPermission(activity);
+                                 // Restart so a changed allowed package or
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java
+new file mode 100644
+index 0000000..8a14021
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java
+@@ -0,0 +1,374 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.app.Notification;
++import android.app.NotificationManager;
++import android.app.PendingIntent;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.ServiceInfo;
++import android.graphics.Bitmap;
++import android.graphics.PixelFormat;
++import android.hardware.display.DisplayManager;
++import android.hardware.display.VirtualDisplay;
++import android.media.Image;
++import android.media.ImageReader;
++import android.media.projection.MediaProjection;
++import android.media.projection.MediaProjectionManager;
++import android.os.Build;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.util.Base64;
++import android.util.DisplayMetrics;
++import android.util.Log;
++import android.view.WindowManager;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++
++import java.io.ByteArrayOutputStream;
++import java.nio.ByteBuffer;
++
++/**
++ * Screen capture for the Lumo Embed link (desktop patch 0060 port).
++ *
++ * <p>The desktop form captures the parked browser window into shared
++ * memory. Android has no parked window and no cross-app shared-memory
++ * frame channel in this protocol, so frames are JPEG lines over the
++ * local socket, and the capture target is the whole display (whatever
++ * is in the foreground), not just the browser window. That difference
++ * is inherent to MediaProjection and is stated in the settings dialog.
++ *
++ * <p>Consent model, in order, for every capture session:
++ *
++ * <ol>
++ *   <li>the Embed link itself is enabled with an allowed source app
++ *       and token (patch 0059),
++ *   <li>the separate capture switch in the same dialog is on (off by
++ *       default),
++ *   <li>the user taps the "capture permission needed" notification,
++ *   <li>the user approves the MediaProjection system consent dialog.
++ *       Android 14+ makes each consent single-use, so {@code capture
++ *       once} and every {@code capture start} need a fresh approval;
++ *       there is no way to pre-approve or to capture silently, and
++ *       this code does not try to work around that.
++ * </ol>
++ *
++ * <p>Commands: {@code capture once}, {@code capture start [fps]}
++ * (fps clamped to 1-10, default 5), {@code capture stop}. Replies:
++ * {@code capture_started <width> <height>}, then {@code frame jpeg
++ * <width> <height> <base64>} lines, {@code capture_stopped}, or
++ * {@code error <code>} ({@code capture_disabled}, {@code
++ * capture_busy}, {@code consent_unavailable}, {@code consent_denied}).
++ * Frame width is capped at {@link #MAX_FRAME_WIDTH}; input coordinates
++ * (patch 0061) are in this announced frame space.
++ */
++@NullMarked
++public final class LumoEmbedCapture implements LumoEmbed.CommandHandler {
++    private static final String TAG = "LumoEmbedCapture";
++    private static final String KEY_CAPTURE_ENABLED = "capture_enabled";
++    private static final int MAX_FRAME_WIDTH = 1280;
++    private static final int JPEG_QUALITY = 80;
++    private static final int CONSENT_NOTIFICATION_ID = 0x4c454d43; // "LEMC"
++
++    private static final LumoEmbedCapture INSTANCE = new LumoEmbedCapture();
++
++    public static LumoEmbedCapture getInstance() {
++        return INSTANCE;
++    }
++
++    private @Nullable MediaProjection mProjection;
++    private @Nullable VirtualDisplay mVirtualDisplay;
++    private @Nullable ImageReader mImageReader;
++    private @Nullable HandlerThread mReaderThread;
++    private boolean mConsentPending;
++    private boolean mOnce;
++    private int mFps = 5;
++    private long mLastFrameMs;
++    private int mFrameWidth;
++    private int mFrameHeight;
++
++    private LumoEmbedCapture() {}
++
++    public static boolean isCaptureEnabled(Context context) {
++        return LumoEmbed.prefs(context).getBoolean(KEY_CAPTURE_ENABLED, false);
++    }
++
++    public static void setCaptureEnabled(Context context, boolean enabled) {
++        LumoEmbed.prefs(context).edit().putBoolean(KEY_CAPTURE_ENABLED, enabled).commit();
++        if (!enabled) INSTANCE.stopCapture(true);
++    }
++
++    /** Announced frame size, for input coordinate mapping. 0 if none. */
++    public static int frameWidth() {
++        return INSTANCE.mFrameWidth;
++    }
++
++    public static int frameHeight() {
++        return INSTANCE.mFrameHeight;
++    }
++
++    @Override
++    public String statusToken(Context context) {
++        return "capture="
++                + (!isCaptureEnabled(context)
++                        ? "off"
++                        : mProjection != null ? "running" : "ready");
++    }
++
++    @Override
++    public void onSessionClosed() {
++        stopCapture(false);
++        mConsentPending = false;
++    }
++
++    @Override
++    public boolean handle(Context context, LumoEmbed.SessionWriter writer, String line) {
++        if (!line.startsWith("capture")) return false;
++        if (line.equals("capture stop")) {
++            stopCapture(true);
++            return true;
++        }
++        boolean once = line.equals("capture once");
++        boolean start = line.equals("capture start") || line.startsWith("capture start ");
++        if (!once && !start) {
++            writer.sendLine("error unknown_command");
++            return true;
++        }
++        if (!isCaptureEnabled(context)) {
++            writer.sendLine("error capture_disabled");
++            return true;
++        }
++        if (mProjection != null || mConsentPending) {
++            writer.sendLine("error capture_busy");
++            return true;
++        }
++        int fps = 5;
++        if (start && line.length() > "capture start ".length()) {
++            try {
++                fps = Integer.parseInt(line.substring("capture start ".length()).trim());
++            } catch (NumberFormatException e) {
++                writer.sendLine("error bad_fps");
++                return true;
++            }
++            fps = Math.max(1, Math.min(10, fps));
++        }
++        if (!requestConsent(context, once, fps)) {
++            writer.sendLine("error consent_unavailable");
++        }
++        return true;
++    }
++
++    /**
++     * Posts the consent notification. The system MediaProjection dialog
++     * is only shown after the user taps it, so a host request alone can
++     * never put a consent dialog (let alone a capture) on screen while
++     * the user is doing something else. Returns false when notifications
++     * are disabled, in which case capture cannot start at all.
++     */
++    private boolean requestConsent(Context context, boolean once, int fps) {
++        NotificationManager manager =
++                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
++        if (manager == null || !manager.areNotificationsEnabled()) return false;
++        mOnce = once;
++        mFps = fps;
++        mConsentPending = true;
++        Intent intent = new Intent(context, LumoEmbedCaptureActivity.class);
++        PendingIntent pendingIntent =
++                PendingIntent.getActivity(
++                        context,
++                        0,
++                        intent,
++                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
++        Notification notification =
++                new Notification.Builder(context, LumoEmbedService.channelId())
++                        .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
++                        .setContentTitle(
++                                context.getString(R.string.lumo_embed_capture_consent_title))
++                        .setContentText(
++                                context.getString(R.string.lumo_embed_capture_consent_text))
++                        .setContentIntent(pendingIntent)
++                        .setAutoCancel(true)
++                        .build();
++        manager.notify(CONSENT_NOTIFICATION_ID, notification);
++        LumoEmbedService.sessionWriter().sendLine("capture_consent_requested");
++        return true;
++    }
++
++    /** Called by the consent activity when the user tapped the notification. */
++    boolean consumeConsentPending() {
++        boolean pending = mConsentPending;
++        mConsentPending = false;
++        return pending;
++    }
++
++    void onConsentDenied() {
++        LumoEmbedService.sessionWriter().sendLine("error consent_denied");
++    }
++
++    /**
++     * Called from the consent activity (foreground) with the
++     * MediaProjection consent result. Promotes the session service to
++     * a mediaProjection foreground service before creating the virtual
++     * display, as Android 14 requires.
++     */
++    void onConsentGranted(Activity activity, int resultCode, Intent data) {
++        LumoEmbedService service = LumoEmbedService.instance();
++        if (service == null || !LumoEmbedService.isConnected()) {
++            onConsentDenied();
++            return;
++        }
++        MediaProjectionManager manager =
++                (MediaProjectionManager)
++                        activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
++        if (manager == null) {
++            onConsentDenied();
++            return;
++        }
++        try {
++            service.promoteToCaptureForeground();
++            mProjection = manager.getMediaProjection(resultCode, data);
++            mProjection.registerCallback(
++                    new MediaProjection.Callback() {
++                        @Override
++                        public void onStop() {
++                            stopCapture(true);
++                        }
++                    },
++                    new Handler(activity.getMainLooper()));
++
++            DisplayMetrics metrics = displayMetrics(activity);
++            int width = metrics.widthPixels;
++            int height = metrics.heightPixels;
++            if (width > MAX_FRAME_WIDTH) {
++                height = height * MAX_FRAME_WIDTH / width;
++                width = MAX_FRAME_WIDTH;
++            }
++            mFrameWidth = width;
++            mFrameHeight = height;
++            mImageReader =
++                    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
++            mReaderThread = new HandlerThread("LumoEmbedCapture");
++            mReaderThread.start();
++            Handler handler = new Handler(mReaderThread.getLooper());
++            mImageReader.setOnImageAvailableListener(this::onImageAvailable, handler);
++            mVirtualDisplay =
++                    mProjection.createVirtualDisplay(
++                            "lumo-embed-capture",
++                            width,
++                            height,
++                            metrics.densityDpi,
++                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
++                            mImageReader.getSurface(),
++                            null,
++                            handler);
++            mLastFrameMs = 0;
++            LumoEmbedService.sessionWriter()
++                    .sendLine("capture_started " + width + " " + height);
++        } catch (Exception e) {
++            Log.w(TAG, "Could not start capture", e);
++            stopCapture(false);
++            LumoEmbedService.sessionWriter().sendLine("error capture_failed");
++        }
++    }
++
++    private DisplayMetrics displayMetrics(Context context) {
++        DisplayMetrics metrics = new DisplayMetrics();
++        WindowManager windowManager =
++                (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
++        if (windowManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            android.graphics.Rect bounds =
++                    windowManager.getCurrentWindowMetrics().getBounds();
++            metrics.widthPixels = bounds.width();
++            metrics.heightPixels = bounds.height();
++            metrics.densityDpi = context.getResources().getDisplayMetrics().densityDpi;
++        } else {
++            metrics.setTo(context.getResources().getDisplayMetrics());
++        }
++        return metrics;
++    }
++
++    private void onImageAvailable(ImageReader reader) {
++        Image image = null;
++        try {
++            image = reader.acquireLatestImage();
++            if (image == null) return;
++            long now = System.currentTimeMillis();
++            if (!mOnce && now - mLastFrameMs < 1000L / mFps) return;
++            mLastFrameMs = now;
++            String frameLine = encodeFrame(image);
++            if (frameLine != null) {
++                LumoEmbedService.sessionWriter().sendLine(frameLine);
++            }
++            if (mOnce) stopCapture(true);
++        } catch (Exception e) {
++            Log.w(TAG, "Frame capture failed", e);
++            if (mOnce) stopCapture(true);
++        } finally {
++            if (image != null) image.close();
++        }
++    }
++
++    private @Nullable String encodeFrame(Image image) {
++        Image.Plane plane = image.getPlanes()[0];
++        ByteBuffer buffer = plane.getBuffer();
++        int pixelStride = plane.getPixelStride();
++        int rowStride = plane.getRowStride();
++        int width = image.getWidth();
++        int height = image.getHeight();
++        int paddedWidth = rowStride / pixelStride;
++        Bitmap bitmap = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888);
++        bitmap.copyPixelsFromBuffer(buffer);
++        Bitmap cropped =
++                paddedWidth == width
++                        ? bitmap
++                        : Bitmap.createBitmap(bitmap, 0, 0, width, height);
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        cropped.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out);
++        if (cropped != bitmap) cropped.recycle();
++        bitmap.recycle();
++        return "frame jpeg "
++                + width
++                + " "
++                + height
++                + " "
++                + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
++    }
++
++    /** Stops capture and releases the projection. Safe from any thread. */
++    synchronized void stopCapture(boolean notifyHost) {
++        boolean wasRunning = mProjection != null;
++        if (mVirtualDisplay != null) {
++            mVirtualDisplay.release();
++            mVirtualDisplay = null;
++        }
++        if (mImageReader != null) {
++            mImageReader.close();
++            mImageReader = null;
++        }
++        if (mReaderThread != null) {
++            mReaderThread.quitSafely();
++            mReaderThread = null;
++        }
++        if (mProjection != null) {
++            MediaProjection projection = mProjection;
++            mProjection = null;
++            projection.stop();
++        }
++        LumoEmbedService service = LumoEmbedService.instance();
++        if (service != null) service.demoteFromCaptureForeground();
++        if (wasRunning && notifyHost) {
++            LumoEmbedService.sessionWriter().sendLine("capture_stopped");
++        }
++    }
++
++    /** Foreground-service type constant, for the service promotion. */
++    static int foregroundServiceType() {
++        return ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java
+new file mode 100644
+index 0000000..4c2b0b6
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.media.projection.MediaProjectionManager;
++import android.os.Bundle;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++/**
++ * Consent trampoline for Embed capture (desktop patch 0060 port).
++ *
++ * <p>Reached only by tapping the "capture permission needed"
++ * notification that a host {@code capture} command posts. It shows the
++ * MediaProjection system consent dialog and hands the result to
++ * {@link LumoEmbedCapture}. It has no UI of its own, is not exported,
++ * and finishes immediately when there is no pending consent request
++ * (for example a stale notification after the session closed), so it
++ * cannot be used to trigger a consent dialog out of context.
++ */
++@NullMarked
++public final class LumoEmbedCaptureActivity extends Activity {
++    private static final int REQUEST_MEDIA_PROJECTION = 1;
++
++    @Override
++    protected void onCreate(@Nullable Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        if (!LumoEmbedCapture.getInstance().consumeConsentPending()
++                || !LumoEmbedService.isConnected()
++                || !LumoEmbedCapture.isCaptureEnabled(this)) {
++            finish();
++            return;
++        }
++        MediaProjectionManager manager =
++                (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
++        if (manager == null) {
++            LumoEmbedCapture.getInstance().onConsentDenied();
++            finish();
++            return;
++        }
++        startActivityForResult(
++                manager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION);
++    }
++
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
++        super.onActivityResult(requestCode, resultCode, data);
++        if (requestCode == REQUEST_MEDIA_PROJECTION) {
++            if (resultCode == RESULT_OK && data != null) {
++                LumoEmbedCapture.getInstance().onConsentGranted(this, resultCode, data);
++            } else {
++                LumoEmbedCapture.getInstance().onConsentDenied();
++            }
++        }
++        finish();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java
+index 8c1ac78..0442b30 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java
+@@ -332,6 +332,10 @@ public final class LumoEmbedService extends Service {
+                             getString(R.string.lumo_embed_notification_channel),
+                             NotificationManager.IMPORTANCE_LOW));
+         }
++        manager.notify(NOTIFICATION_ID, buildOngoingNotification(connected));
++    }
++
++    private Notification buildOngoingNotification(boolean connected) {
+         String allowed = LumoEmbed.allowedPackage(this);
+         Intent stopIntent = new Intent(this, LumoEmbedService.class).setAction(ACTION_STOP);
+         PendingIntent stopPendingIntent =
+@@ -340,8 +344,7 @@ public final class LumoEmbedService extends Service {
+                         0,
+                         stopIntent,
+                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+-        Notification notification =
+-                new Notification.Builder(this, CHANNEL_ID)
++        return new Notification.Builder(this, CHANNEL_ID)
+                         .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                         .setContentTitle(getString(R.string.lumo_embed_notification_title))
+                         .setContentText(
+@@ -360,10 +363,32 @@ public final class LumoEmbedService extends Service {
+                                                 stopPendingIntent)
+                                         .build())
+                         .build();
+-        // A plain (non-foreground) service notification: capture
+-        // promotes the service to foreground with the mediaProjection
+-        // type in patch 0060, after the system consent dialog.
+-        manager.notify(NOTIFICATION_ID, notification);
++    }
++
++    static @Nullable LumoEmbedService instance() {
++        return sInstance;
++    }
++
++    /**
++     * Promotes this already-running service to a mediaProjection
++     * foreground service. Called from the capture consent activity
++     * (foreground) after the user approved the system dialog, before
++     * the virtual display is created, as Android 14 requires.
++     */
++    void promoteToCaptureForeground() {
++        showOngoingNotification(true);
++        startForeground(
++                NOTIFICATION_ID,
++                buildOngoingNotification(true),
++                LumoEmbedCapture.foregroundServiceType());
++    }
++
++    /** Leaves foreground state when capture ends; the link stays up. */
++    void demoteFromCaptureForeground() {
++        stopForeground(STOP_FOREGROUND_DETACH);
++        if (!mStopping && LumoEmbed.isEnabled(this)) {
++            showOngoingNotification(isConnected());
++        }
+     }
+ 
+     static String channelId() {
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index d01a44a..f7ce706 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -449,6 +449,18 @@ CHAR_LIMIT guidelines:
+       <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_ERROR" desc="Lumo Android settings string.">
+         Could not store the signing key securely. It was not saved.
+       </message>
++      <message name="IDS_LUMO_EMBED_CAPTURE_ENABLE" desc="Lumo Android settings string.">
++        Allow screen capture requests
++      </message>
++      <message name="IDS_LUMO_EMBED_CAPTURE_MESSAGE" desc="Lumo Android settings string.">
++        Capture is off unless this switch is on, and every capture session still needs your approval in the system screen-capture dialog after you tap the notification. Android captures the whole screen, not just the browser window. Frames go only to the allowed app on this device. If notifications are turned off for Lumo, capture cannot start.
++      </message>
++      <message name="IDS_LUMO_EMBED_CAPTURE_CONSENT_TITLE" desc="Lumo Android settings string.">
++        Screen capture requested
++      </message>
++      <message name="IDS_LUMO_EMBED_CAPTURE_CONSENT_TEXT" desc="Lumo Android settings string.">
++        The allowed Embed app asked for screen capture. Tap to review the system consent dialog.
++      </message>
+       <message name="IDS_LUMO_EMBED_TITLE" desc="Lumo Android settings string.">
+         Embed link
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+index ce09c37..a0ae730 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -2317,4 +2317,8 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="17898494992039263792">許可したアプリの接続待ち:</translation>
+ <translation id="5702987232842159181">接続中:</translation>
+ <translation id="9058106830386429967">停止してオフにする</translation>
++<translation id="11328604963384326263">画面キャプチャの要求を許可する</translation>
++<translation id="6427660731127905448">このスイッチがオンでないとキャプチャはできません。オンでも、キャプチャのたびに通知をタップして、システムの画面キャプチャ確認ダイアログで承認が必要です。Androidではブラウザのウィンドウだけでなく画面全体が対象になります。画像の送信先は、この端末内の許可したアプリだけです。Lumoの通知がオフだとキャプチャは開始できません。</translation>
++<translation id="14961623848452016078">画面キャプチャの要求があります</translation>
++<translation id="9679692100918124169">許可したEmbed連携アプリが画面キャプチャを要求しています。タップするとシステムの同意ダイアログを確認できます。</translation>
+ </translationbundle>
+\ No newline at end of file
