@@ -69,7 +69,7 @@ diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chro
 +        Relaunch
 +      </message>
 +      <message name="IDS_UI_RELAUNCH_NOTICE" desc="Message telling the user that a setting they just changed only takes effect after the browser is relaunched.">
-+        Your changes will take effect the next time you relaunch chromium.
++        Your changes will take effect the next time you relaunch Lumo.
 +      </message>
  
        <!-- Add Message -->
