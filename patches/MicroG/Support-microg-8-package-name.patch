@@ -28,6 +28,22 @@ the accounts-changed receiver downgraded the selected flavor to the
 installed-only guess, pointing credential operations at the wrong
 account type while the account still lived in the legacy package.
 ---
+
+Connection/selection fixes (2026-12-29 MicroG audit): an established
+Folsom connection now follows flavor switches (the selection is
+re-checked on every operation, in the background under the connect
+watchdog, and the connection is re-established when it has moved; a
+remembered retrieval intent is bound to account+flavor and expires).
+MicroGFlavor selection is cached (installed/account-visibility keyed,
+short TTL) and available asynchronously, so a wedged MicroG content
+provider cannot hang the main thread in FolsomClient or
+createAddAccountIntent. Specific connect failures are no longer
+overwritten by later bind-false results, failure details are Japanese,
+key-fetch error statuses and service-call exceptions are surfaced via
+LumoErrorReporter (success with no keys stays silent), service calls
+also catch RuntimeException, and a mid-connect broker disconnect fails
+the sequence immediately instead of hanging until the watchdog.
+---
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index c68663e..58875bf 100644
 --- a/chrome/android/java/AndroidManifest.xml
@@ -64,7 +80,7 @@ index 047fe37..b416ebe 100644
      "java/src/org/chromium/components/signin/PatternMatcher.java",
      "java/src/org/chromium/components/signin/PlatformAccount.java",
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
-index 0567e82..f1c810e 100644
+index 3c901aa..0313ee9 100644
 --- a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
 @@ -19,9 +19,10 @@ import android.content.ContentResolver;
@@ -288,22 +304,60 @@ index 0567e82..f1c810e 100644
                      fetchAndCacheRealGaiaId(account.name, token);
                  }
                  return new AccessTokenData(token);
-@@ -381,7 +421,13 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -388,8 +428,50 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+                         callback.onResult(null);
                      }
                  };
-         mAccountManager.addAccount(
+-        mAccountManager.addAccount(
 -                mAccountType, null, null, null, null, accountManagerCallback, null);
-+                refreshFlavor().accountType,
-+                null,
-+                null,
-+                null,
-+                null,
-+                accountManagerCallback,
-+                null);
++        // Flavor selection can block on a MicroG content-provider call with no timeout,
++        // and this runs on the UI thread: select in the background, and if that does not
++        // answer promptly (wedged provider), fall back to the last known flavor rather
++        // than leaving the add-account tap hanging forever.
++        Handler mainHandler = new Handler(Looper.getMainLooper());
++        java.util.concurrent.atomic.AtomicBoolean started =
++                new java.util.concurrent.atomic.AtomicBoolean(false);
++        Runnable startWithLastKnown =
++                () -> {
++                    if (started.compareAndSet(false, true)) {
++                        Log.w(LTAG, "createAddAccountIntent: flavor select timed out, using %s",
++                                mFlavor);
++                        mAccountManager.addAccount(
++                                mFlavor.accountType,
++                                null,
++                                null,
++                                null,
++                                null,
++                                accountManagerCallback,
++                                mainHandler);
++                    }
++                };
++        mainHandler.postDelayed(startWithLastKnown, 10000);
++        MicroGFlavor.selectAsync(
++                ContextUtils.getApplicationContext(),
++                flavor ->
++                        mainHandler.post(
++                                () -> {
++                                    if (flavor != mFlavor) {
++                                        Log.i(LTAG, "flavor changed: %s -> %s", mFlavor, flavor);
++                                        mFlavor = flavor;
++                                    }
++                                    if (started.compareAndSet(false, true)) {
++                                        mainHandler.removeCallbacks(startWithLastKnown);
++                                        mAccountManager.addAccount(
++                                                flavor.accountType,
++                                                null,
++                                                null,
++                                                null,
++                                                null,
++                                                accountManagerCallback,
++                                                mainHandler);
++                                    }
++                                }));
      }
  
      @SuppressLint("MissingPermission")
-@@ -416,20 +462,28 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -424,20 +506,28 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
              if (cachedRealId != null) sRealGaiaIdCache.put(accountEmail, cachedRealId);
          }
          if (cachedRealId != null) {
@@ -335,7 +389,7 @@ index 0567e82..f1c810e 100644
              for (Account account : accounts) {
                  if (account.name.equals(accountEmail)) {
                      String gaiaId = mAccountManager.getUserData(account, "gaia_id");
-@@ -596,7 +650,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+@@ -604,7 +694,7 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
                  toDelegateAccount(account), new Bundle(), activity, accountManagerCallback, null);
      }
  
@@ -346,10 +400,10 @@ index 0567e82..f1c810e 100644
              byte[] digest = md.digest(email.getBytes());
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
 new file mode 100644
-index 0000000..5085e13
+index 0000000..b352ec2
 --- /dev/null
 +++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,293 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -363,10 +417,15 @@ index 0000000..5085e13
 +import android.net.Uri;
 +import android.os.Bundle;
 +import android.os.Parcelable;
++import android.os.SystemClock;
 +
++import org.chromium.base.Callback;
 +import org.chromium.base.Log;
 +import org.chromium.build.annotations.NullMarked;
 +import org.chromium.build.annotations.Nullable;
++
++import java.util.ArrayList;
++import java.util.List;
 +
 +/**
 + * Which MicroG installation Lumo talks to.
@@ -434,7 +493,7 @@ index 0000000..5085e13
 +            android.content.pm.ApplicationInfo appInfo =
 +                    context.getPackageManager().getPackageInfo(packageName, 0).applicationInfo;
 +            return appInfo != null && appInfo.enabled;
-+        } catch (PackageManager.NameNotFoundException e) {
++        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
 +            return false;
 +        }
 +    }
@@ -451,8 +510,8 @@ index 0000000..5085e13
 +            if (AccountManager.get(context).getAccountsByType(accountType).length > 0) {
 +                return true;
 +            }
-+        } catch (SecurityException e) {
-+            Log.w(TAG, "hasAccounts(%s): AccountManager SecurityException", accountType, e);
++        } catch (RuntimeException e) {
++            Log.w(TAG, "hasAccounts(%s): AccountManager threw", accountType, e);
 +        }
 +        if (authAuthority == null) {
 +            return false;
@@ -475,8 +534,85 @@ index 0000000..5085e13
 +        return false;
 +    }
 +
-+    /** The flavor to use, following the rule in the class comment. */
++    // Selection cache. select() may call into the MicroG content provider, which has no
++    // timeout: if that provider is wedged, a synchronous call on the main thread hangs the
++    // UI forever. Main-thread callers therefore use selectAsync(), which runs the full
++    // decision on a background thread (coalescing concurrent requests into one) and answers
++    // from this cache while it is fresh. The cache is keyed on the installed packages and on
++    // which flavors AccountManager can see accounts for, so an account copied from the
++    // legacy installation to the new one invalidates it immediately; the short TTL covers
++    // the case where account visibility hides the copy from AccountManager and only the
++    // provider knows.
++    private static final long SELECT_CACHE_TTL_MS = 10000;
++    private static final Object sSelectLock = new Object();
++    private static @Nullable MicroGFlavor sCachedFlavor;
++    private static boolean sCachedMorpheInstalled;
++    private static boolean sCachedRevancedInstalled;
++    private static boolean sCachedMorpheAccountVisible;
++    private static boolean sCachedRevancedAccountVisible;
++    private static long sCachedAtMs;
++    private static boolean sSelectInFlight;
++    private static final List<Callback<MicroGFlavor>> sSelectWaiters = new ArrayList<>();
++
++    /** Whether AccountManager (not the provider) can see an account for this flavor. */
++    private boolean hasVisibleAccount(Context context) {
++        try {
++            return AccountManager.get(context).getAccountsByType(accountType).length > 0;
++        } catch (RuntimeException e) {
++            Log.w(TAG, "hasVisibleAccount(%s): threw", accountType, e);
++            return false;
++        }
++    }
++
++    private static @Nullable MicroGFlavor cachedFlavorIfValid(Context context) {
++        MicroGFlavor cached;
++        boolean morpheInstalled;
++        boolean revancedInstalled;
++        boolean morpheVisible;
++        boolean revancedVisible;
++        long cachedAtMs;
++        synchronized (sSelectLock) {
++            cached = sCachedFlavor;
++            morpheInstalled = sCachedMorpheInstalled;
++            revancedInstalled = sCachedRevancedInstalled;
++            morpheVisible = sCachedMorpheAccountVisible;
++            revancedVisible = sCachedRevancedAccountVisible;
++            cachedAtMs = sCachedAtMs;
++        }
++        if (cached == null) return null;
++        if (MORPHE.isInstalled(context) != morpheInstalled
++                || REVANCED.isInstalled(context) != revancedInstalled
++                || MORPHE.hasVisibleAccount(context) != morpheVisible
++                || REVANCED.hasVisibleAccount(context) != revancedVisible) {
++            return null;
++        }
++        if (SystemClock.elapsedRealtime() - cachedAtMs > SELECT_CACHE_TTL_MS) return null;
++        return cached;
++    }
++
++    private static void cacheFlavor(
++            Context context, MicroGFlavor flavor, boolean morpheInstalled,
++            boolean revancedInstalled) {
++        boolean morpheVisible = MORPHE.hasVisibleAccount(context);
++        boolean revancedVisible = REVANCED.hasVisibleAccount(context);
++        synchronized (sSelectLock) {
++            sCachedFlavor = flavor;
++            sCachedMorpheInstalled = morpheInstalled;
++            sCachedRevancedInstalled = revancedInstalled;
++            sCachedMorpheAccountVisible = morpheVisible;
++            sCachedRevancedAccountVisible = revancedVisible;
++            sCachedAtMs = SystemClock.elapsedRealtime();
++        }
++    }
++
++    /**
++     * The flavor to use, following the rule in the class comment. May block on a
++     * content-provider call with no timeout; main-thread callers must use {@link
++     * #selectAsync} instead.
++     */
 +    public static MicroGFlavor select(Context context) {
++        MicroGFlavor cached = cachedFlavorIfValid(context);
++        if (cached != null) return cached;
 +        boolean morpheInstalled = MORPHE.isInstalled(context);
 +        boolean revancedInstalled = REVANCED.isInstalled(context);
 +        MicroGFlavor selected;
@@ -497,7 +633,53 @@ index 0000000..5085e13
 +                selected,
 +                morpheInstalled,
 +                revancedInstalled);
++        cacheFlavor(context, selected, morpheInstalled, revancedInstalled);
 +        return selected;
++    }
++
++    /**
++     * Non-blocking {@link #select} for main-thread callers. Answers synchronously from the
++     * cache while it is valid; otherwise runs the full decision on a background thread and
++     * invokes {@code callback} on that thread (callers post back to their own thread).
++     * Concurrent requests share one background decision. If the provider is wedged the
++     * callback simply never fires, so callers that cannot wait forever need their own
++     * watchdog/fallback.
++     */
++    public static void selectAsync(Context context, Callback<MicroGFlavor> callback) {
++        MicroGFlavor cached = cachedFlavorIfValid(context);
++        if (cached != null) {
++            callback.onResult(cached);
++            return;
++        }
++        final Context appContext = context.getApplicationContext();
++        synchronized (sSelectLock) {
++            sSelectWaiters.add(callback);
++            if (sSelectInFlight) return;
++            sSelectInFlight = true;
++        }
++        Thread thread =
++                new Thread(
++                        () -> {
++                            MicroGFlavor selected;
++                            try {
++                                selected = select(appContext);
++                            } catch (RuntimeException e) {
++                                Log.w(TAG, "selectAsync: select threw", e);
++                                selected = selectInstalledOnly(appContext);
++                            }
++                            List<Callback<MicroGFlavor>> waiters;
++                            synchronized (sSelectLock) {
++                                sSelectInFlight = false;
++                                waiters = new ArrayList<>(sSelectWaiters);
++                                sSelectWaiters.clear();
++                            }
++                            for (Callback<MicroGFlavor> waiter : waiters) {
++                                waiter.onResult(selected);
++                            }
++                        },
++                        "LumoMicroGFlavorSelect");
++        thread.setDaemon(true);
++        thread.start();
 +    }
 +
 +    /**
@@ -516,7 +698,7 @@ index 0000000..5085e13
 +    }
 +}
 diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
-index fee1195..32ede91 100644
+index fee1195..f34985b 100644
 --- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
 +++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
 @@ -32,6 +32,7 @@ import org.chromium.components.trusted_vault.gms.IGmsServiceBroker;
@@ -560,9 +742,16 @@ index fee1195..32ede91 100644
  
      private static final int SERVICE_ID_FOLSOM = 172;
      private static final String EXTRA_SECURITY_DOMAIN = "SECURITY_DOMAIN";
-@@ -113,7 +109,9 @@ final class FolsomClient {
+@@ -111,9 +107,16 @@ final class FolsomClient {
+     private IBinder mServiceBinder;
+     private ServiceConnection mBrokerConnection;
      private boolean mConnecting;
++    private boolean mAwaitingBind;
      private int mConnectGeneration;
++    // Generation of the broker connection currently held, so a disconnect from an
++    // abandoned attempt can be told apart from the live connection dying. (The connect
++    // generation alone cannot: ensureConnected bumps it for every flavor re-check.)
++    private int mBrokerGeneration;
      private final List<ConnectionWaiter> mConnectionWaiters = new ArrayList<>();
 -    private final List<BindAttempt> mBindAttempts = buildBindAttempts();
 +    // Rebuilt at the start of each connection sequence, so installing Morphe MicroG 8 (or
@@ -571,7 +760,44 @@ index fee1195..32ede91 100644
      private final Set<String> mProbedPackages = new HashSet<>();
      private final Map<String, PendingOp<List<byte[]>>> mFetchInFlight = new HashMap<>();
      // Classification of the most recent connection-sequence failure, used to explain a
-@@ -149,36 +147,61 @@ final class FolsomClient {
+@@ -122,6 +125,22 @@ final class FolsomClient {
+     private String mLastConnectFailureDetail;
+     private String mLastRetrievalIntentAccount;
+     private PendingIntent mLastRetrievalIntent;
++    private MicroGFlavor mLastRetrievalIntentFlavor;
++    private long mLastRetrievalIntentAtMs;
++    // Flavor selection in effect when the current connection was established, and the
++    // flavor of the bind attempt that actually connected (they differ when the selected
++    // flavor refused and a fallback connected). ensureConnected re-checks the selection
++    // on every operation: if it has moved (e.g. the account was copied from the legacy
++    // MicroG to the new one while Lumo was running), the old connection is torn down and
++    // re-established against the new flavor instead of silently using the old instance.
++    private MicroGFlavor mFlavorWhenConnected;
++    private MicroGFlavor mConnectedFlavor;
++    private MicroGFlavor mLastSelectedFlavor;
++
++    // A remembered retrieval intent is only reused for the same account and flavor, and
++    // only briefly: the PendingIntent belongs to the MicroG instance that issued it and
++    // may stop being launchable.
++    private static final long RETRIEVAL_INTENT_TTL_MS = 5 * 60 * 1000;
+ 
+     private FolsomClient() {}
+ 
+@@ -135,10 +154,12 @@ final class FolsomClient {
+     private static final class BindAttempt {
+         final Intent intent;
+         final String description;
++        final MicroGFlavor flavor;
+ 
+-        BindAttempt(Intent intent, String description) {
++        BindAttempt(Intent intent, String description, MicroGFlavor flavor) {
+             this.intent = intent;
+             this.description = description;
++            this.flavor = flavor;
+         }
+ 
+         String packageName() {
+@@ -149,36 +170,65 @@ final class FolsomClient {
      }
  
      /**
@@ -629,14 +855,16 @@ index fee1195..32ede91 100644
 +                                "action "
 +                                        + flavor.keyRetrievalAction
 +                                        + " in "
-+                                        + flavor.packageName));
++                                        + flavor.packageName,
++                                        flavor));
 +                attempts.add(
 +                        new BindAttempt(
 +                                new Intent(ACTION_KEY_RETRIEVAL).setPackage(flavor.packageName),
 +                                "action "
 +                                        + ACTION_KEY_RETRIEVAL
 +                                        + " in "
-+                                        + flavor.packageName));
++                                        + flavor.packageName,
++                                        flavor));
 +                attempts.add(
 +                        new BindAttempt(
 +                                new Intent()
@@ -647,7 +875,8 @@ index fee1195..32ede91 100644
 +                                "component "
 +                                        + flavor.packageName
 +                                        + "/"
-+                                        + CLASS_KEY_RETRIEVAL_SERVICE));
++                                        + CLASS_KEY_RETRIEVAL_SERVICE,
++                                        flavor));
 +            } else {
 +                attempts.add(
 +                        new BindAttempt(
@@ -655,19 +884,421 @@ index fee1195..32ede91 100644
 +                                "action "
 +                                        + ACTION_KEY_RETRIEVAL
 +                                        + " in "
-+                                        + flavor.packageName));
++                                        + flavor.packageName,
++                                        flavor));
 +            }
 +        }
          return attempts;
      }
  
-@@ -600,6 +623,9 @@ final class FolsomClient {
+@@ -336,7 +386,7 @@ final class FolsomClient {
+                                 email,
+                                 this,
+                                 LumoErrorReporter.Kind.TIMEOUT,
+-                                "timed out waiting for the key retrieval service");
++                                "鍵取得サービスからの応答がありませんでした");
+                     }
+ 
+                     @Override
+@@ -415,6 +465,16 @@ final class FolsomClient {
+     // Service calls (main thread)
+     // ---------------------------------------------------------------------------------------------
+ 
++    /** Drops the held service after a call threw, so the next operation reconnects. */
++    private void invalidateService(IKeyRetrievalService service) {
++        if (mService == service) {
++            mService = null;
++            mServiceBinder = null;
++            mConnectedFlavor = null;
++            mFlavorWhenConnected = null;
++        }
++    }
++
+     private void callGetKeyMaterial(
+             final PendingOp<List<byte[]>> op, IKeyRetrievalService service, final String email) {
+         ISharedKeyCallback callback =
+@@ -426,8 +486,10 @@ final class FolsomClient {
+                 };
+         try {
+             service.getKeyMaterial(callback, email, null);
+-        } catch (RemoteException e) {
++        } catch (RemoteException | RuntimeException e) {
+             Log.w(TAG, "getKeyMaterial: FAILED stage=service-call, the call threw", e);
++            invalidateService(service);
++            LumoErrorReporter.reportBackgroundError(LumoErrorReporter.Kind.SERVICE_ERROR);
+             op.complete(Collections.emptyList());
+         }
+     }
+@@ -444,6 +506,8 @@ final class FolsomClient {
+             // Remember the retrieval intent: createKeyRetrievalIntent can fall back to it.
+             mLastRetrievalIntentAccount = email;
+             mLastRetrievalIntent = status.getResolution();
++            mLastRetrievalIntentFlavor = mConnectedFlavor;
++            mLastRetrievalIntentAtMs = SystemClock.elapsedRealtime();
+         }
+         if (status == null || !status.isSuccess() || keys == null) {
+             Log.w(
+@@ -455,6 +519,13 @@ final class FolsomClient {
+                             + ", hasResolution="
+                             + hasResolution
+                             + ", returning no keys");
++            // An error status is not the same as "no keys registered yet" (that is a
++            // success status with an empty list, handled silently below): surface it,
++            // deduplicated per kind by the reporter.
++            LumoErrorReporter.reportBackgroundError(
++                    status != null && status.isSuccess()
++                            ? LumoErrorReporter.Kind.SERVICE_ERROR
++                            : classifyUxFlowFailure(status));
+             op.complete(Collections.emptyList());
+             return;
+         }
+@@ -520,10 +591,14 @@ final class FolsomClient {
+                 };
+         try {
+             service.startUxFlow(callback, email, UX_FLOW_TYPE_KEY_RETRIEVAL, null);
+-        } catch (RemoteException e) {
++        } catch (RemoteException | RuntimeException e) {
+             Log.w(TAG, "startUxFlow: FAILED stage=service-call, the call threw", e);
++            invalidateService(service);
+             completeFromFallbackOrFail(
+-                    email, op, LumoErrorReporter.Kind.SERVICE_ERROR, "startUxFlow call failed");
++                    email,
++                    op,
++                    LumoErrorReporter.Kind.SERVICE_ERROR,
++                    "本人確認画面の開始に失敗しました");
+         }
+     }
+ 
+@@ -544,8 +619,8 @@ final class FolsomClient {
+     }
+ 
+     private static String describeStatus(Status status) {
+-        if (status == null) return "no status returned by the service";
+-        return "status " + status.getStatusCode() + ": " + status.getStatusMessage();
++        if (status == null) return "サービスから結果が返りませんでした";
++        return "ステータス " + status.getStatusCode() + ": " + status.getStatusMessage();
+     }
+ 
+     private void completeFromFallbackOrFail(
+@@ -553,14 +628,30 @@ final class FolsomClient {
+             PendingOp<PendingIntent> op,
+             LumoErrorReporter.Kind kindHint,
+             String detail) {
+-        if (email.equals(mLastRetrievalIntentAccount) && mLastRetrievalIntent != null) {
++        MicroGFlavor currentFlavor =
++                mLastSelectedFlavor != null ? mLastSelectedFlavor : mConnectedFlavor;
++        boolean rememberedUsable =
++                email.equals(mLastRetrievalIntentAccount)
++                        && mLastRetrievalIntent != null
++                        && mLastRetrievalIntentFlavor != null
++                        && mLastRetrievalIntentFlavor == currentFlavor
++                        && SystemClock.elapsedRealtime() - mLastRetrievalIntentAtMs
++                                <= RETRIEVAL_INTENT_TTL_MS;
++        if (rememberedUsable) {
+             Log.i(TAG, "createKeyRetrievalIntent: using the intent remembered from fetchKeys");
+             op.complete(mLastRetrievalIntent);
+         } else {
++            if (mLastRetrievalIntent != null) {
++                Log.i(
++                        TAG,
++                        "createKeyRetrievalIntent: remembered intent discarded"
++                                + " (account/flavor mismatch or expired)");
++                clearRememberedRetrievalIntent();
++            }
+             op.fail(
+                     new TrustedVaultFailureException(
+                             kindHint != null ? kindHint : LumoErrorReporter.Kind.UNKNOWN,
+-                            detail != null ? detail : "No key retrieval intent available"));
++                            detail != null ? detail : "本人確認画面を開始できませんでした"));
+         }
+     }
+ 
+@@ -576,14 +667,20 @@ final class FolsomClient {
+                                             TAG,
+                                             "markLocalKeysAsStale: service replied "
+                                                     + describeStatus(status));
++                                    if (status == null || !status.isSuccess()) {
++                                        LumoErrorReporter.reportBackgroundError(
++                                                classifyUxFlowFailure(status));
++                                    }
+                                     op.complete(status != null && status.isSuccess());
+                                 });
+                     }
+                 };
+         try {
+             service.markLocalKeysAsStale(callback, email, null);
+-        } catch (RemoteException e) {
++        } catch (RemoteException | RuntimeException e) {
+             Log.w(TAG, "markLocalKeysAsStale: FAILED stage=service-call, the call threw", e);
++            invalidateService(service);
++            LumoErrorReporter.reportBackgroundError(LumoErrorReporter.Kind.SERVICE_ERROR);
+             op.complete(false);
+         }
+     }
+@@ -593,36 +690,109 @@ final class FolsomClient {
+     // ---------------------------------------------------------------------------------------------
+ 
+     private void ensureConnected(ConnectionWaiter waiter) {
+-        if (mService != null) {
+-            waiter.onConnected(mService);
+-            return;
+-        }
          mConnectionWaiters.add(waiter);
          if (mConnecting) return;
          mConnecting = true;
-+        mBindAttempts =
-+                buildBindAttempts(
-+                        MicroGFlavor.select(ContextUtils.getApplicationContext()));
-         mProbedPackages.clear();
+-        mProbedPackages.clear();
          mLastConnectFailureKind = null;
          mLastConnectFailureDetail = null;
++        // Watchdog first: flavor selection can block on a MicroG content-provider call
++        // with no timeout, so it runs in the background (selectAsync) under this
++        // watchdog instead of synchronously on the main thread before it.
+         mMainHandler.postDelayed(mConnectWatchdog, TIMEOUT_MS);
++        final int generation = ++mConnectGeneration;
++        MicroGFlavor.selectAsync(
++                ContextUtils.getApplicationContext(),
++                selected -> runOnMain(() -> onFlavorSelected(generation, selected)));
++    }
++
++    private void onFlavorSelected(int generation, MicroGFlavor selected) {
++        if (!mConnecting || generation != mConnectGeneration) {
++            // The watchdog (or a teardown) already ended this sequence.
++            return;
++        }
++        mLastSelectedFlavor = selected;
++        if (mService != null && mServiceBinder != null && !mServiceBinder.isBinderAlive()) {
++            Log.w(TAG, "Folsom service binder is dead; reconnecting");
++            mService = null;
++            mServiceBinder = null;
++            mConnectedFlavor = null;
++            mFlavorWhenConnected = null;
++            unbindBrokerConnection();
++        }
++        if (mService != null) {
++            if (selected == mFlavorWhenConnected) {
++                mConnecting = false;
++                mMainHandler.removeCallbacks(mConnectWatchdog);
++                IKeyRetrievalService service = mService;
++                List<ConnectionWaiter> waiters = new ArrayList<>(mConnectionWaiters);
++                mConnectionWaiters.clear();
++                for (ConnectionWaiter waiter : waiters) {
++                    waiter.onConnected(service);
++                }
++                return;
++            }
++            Log.i(
++                    TAG,
++                    "MicroG flavor changed while connected: "
++                            + mFlavorWhenConnected
++                            + " -> "
++                            + selected
++                            + "; reconnecting against the new flavor");
++            mService = null;
++            mServiceBinder = null;
++            mConnectedFlavor = null;
++            mFlavorWhenConnected = null;
++            clearRememberedRetrievalIntent();
++            unbindBrokerConnection();
++        }
++        mBindAttempts = buildBindAttempts(selected);
++        mProbedPackages.clear();
+         tryBindAttempt(0);
+     }
+ 
++    private void clearRememberedRetrievalIntent() {
++        mLastRetrievalIntentAccount = null;
++        mLastRetrievalIntent = null;
++        mLastRetrievalIntentFlavor = null;
++        mLastRetrievalIntentAtMs = 0;
++    }
++
+     private final Runnable mConnectWatchdog =
+             () -> {
+-                if (!mConnecting || mService != null) return;
++                // No mService exemption: a flavor re-check against a live connection
++                // can also hang in selection, and its waiters must not hang with it.
++                if (!mConnecting) return;
+                 Log.w(
+                         TAG,
+                         "connect: FAILED stage=timeout, the service did not answer in "
+                                 + TIMEOUT_MS
+                                 + "ms");
+                 mLastConnectFailureKind = LumoErrorReporter.Kind.TIMEOUT;
+-                mLastConnectFailureDetail = "timed out connecting to the key retrieval service";
++                mLastConnectFailureDetail = "鍵取得サービスへの接続がタイムアウトしました";
+                 LumoErrorReporter.reportBackgroundError(LumoErrorReporter.Kind.TIMEOUT);
+                 teardownConnection();
+                 failConnectionWaiters();
+             };
+ 
+     private void recordConnectFailure(LumoErrorReporter.Kind kind, String detail) {
++        // A specific failure (the broker was reached and refused, or the service errored)
++        // must not be overwritten by a later, vaguer one (a fallback bind returning
++        // false): the specific one is what explains the failure to the user.
++        boolean existingSpecific =
++                mLastConnectFailureKind == LumoErrorReporter.Kind.HANDSHAKE_REFUSED
++                        || mLastConnectFailureKind == LumoErrorReporter.Kind.SERVICE_ERROR;
++        if (existingSpecific && kind == LumoErrorReporter.Kind.SERVICE_UNAVAILABLE) {
++            Log.i(
++                    TAG,
++                    "connect: keeping earlier specific failure "
++                            + mLastConnectFailureKind
++                            + " over later "
++                            + kind
++                            + " ("
++                            + detail
++                            + ")");
++            return;
++        }
+         mLastConnectFailureKind = kind;
+         mLastConnectFailureDetail = detail;
+     }
+@@ -644,6 +814,7 @@ final class FolsomClient {
+                             + "); key retrieval service unavailable");
+             LumoErrorReporter.reportBackgroundError(kind);
+             mConnecting = false;
++            mAwaitingBind = false;
+             mMainHandler.removeCallbacks(mConnectWatchdog);
+             failConnectionWaiters();
+             return;
+@@ -672,10 +843,12 @@ final class FolsomClient {
+ 
+                     @Override
+                     public void onServiceDisconnected(ComponentName name) {
+-                        handleServiceDisconnected();
++                        runOnMain(() -> handleServiceDisconnected(generation));
+                     }
+                 };
+         mBrokerConnection = connection;
++        mBrokerGeneration = generation;
++        mAwaitingBind = true;
+         boolean accepted = false;
+         try {
+             accepted =
+@@ -684,13 +857,13 @@ final class FolsomClient {
+             Log.w(TAG, "bindService threw for " + attempt.description, e);
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
+-                    "bindService threw for " + attempt.description);
++                    "鍵取得サービスへの接続でエラーが発生しました（" + attempt.description + "）");
+         }
+         if (!accepted) {
+             Log.w(TAG, "bindService returned false for " + attempt.description);
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
+-                    "bindService returned false for " + attempt.description);
++                    "鍵取得サービスに接続できませんでした（" + attempt.description + "）");
+             mBrokerConnection = null;
+             tryBindAttempt(attemptIndex + 1);
+         }
+@@ -746,7 +919,7 @@ final class FolsomClient {
+         if (broker == null) {
+             Log.w(TAG, "connect: FAILED stage=handshake, the bound binder is not a GMS broker");
+             recordConnectFailure(
+-                    LumoErrorReporter.Kind.SERVICE_ERROR, "bound binder is not a GMS broker");
++                    LumoErrorReporter.Kind.SERVICE_ERROR, "接続先が鍵取得サービスではありませんでした");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+@@ -785,10 +958,10 @@ final class FolsomClient {
+                         }
+                     },
+                     request);
+-        } catch (RemoteException e) {
++        } catch (RemoteException | RuntimeException e) {
+             Log.w(TAG, "connect: FAILED stage=handshake, the getService call threw", e);
+             recordConnectFailure(
+-                    LumoErrorReporter.Kind.SERVICE_ERROR, "broker getService call failed");
++                    LumoErrorReporter.Kind.SERVICE_ERROR, "鍵取得サービスとの接続手続きに失敗しました");
+             tryBindAttempt(attemptIndex + 1);
+         }
+     }
+@@ -804,7 +977,7 @@ final class FolsomClient {
+                     "connect: FAILED stage=handshake, broker refused with status " + statusCode);
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.HANDSHAKE_REFUSED,
+-                    "broker handshake refused with status " + statusCode);
++                    "鍵取得サービスが接続を受け付けませんでした（ステータス " + statusCode + "）");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+@@ -816,7 +989,7 @@ final class FolsomClient {
+                             + " retrieval service");
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_ERROR,
+-                    "handshake returned an unusable service binder");
++                    "鍵取得サービスから使えない応答が返りました");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+@@ -826,7 +999,10 @@ final class FolsomClient {
+                         + mBindAttempts.get(attemptIndex).description);
+         mService = service;
+         mServiceBinder = binder;
++        mConnectedFlavor = mBindAttempts.get(attemptIndex).flavor;
++        mFlavorWhenConnected = mLastSelectedFlavor;
+         mConnecting = false;
++        mAwaitingBind = false;
+         mMainHandler.removeCallbacks(mConnectWatchdog);
+         try {
+             binder.linkToDeath(
+@@ -836,12 +1012,18 @@ final class FolsomClient {
+                                         Log.w(TAG, "Folsom service binder died");
+                                         mService = null;
+                                         mServiceBinder = null;
++                                        mConnectedFlavor = null;
++                                        mFlavorWhenConnected = null;
+                                     }),
+                     0);
+-        } catch (RemoteException ignored) {
++        } catch (RemoteException | RuntimeException ignored) {
+             // The binder is already dead; the next call will fail and reconnect.
+             mService = null;
+             mServiceBinder = null;
++            mConnectedFlavor = null;
++            mFlavorWhenConnected = null;
++            recordConnectFailure(
++                    LumoErrorReporter.Kind.SERVICE_ERROR, "鍵取得サービスとの接続が切れました");
+             failConnectionWaiters();
+             return;
+         }
+@@ -852,15 +1034,39 @@ final class FolsomClient {
+         }
+     }
+ 
+-    private void handleServiceDisconnected() {
++    private void handleServiceDisconnected(int generation) {
++        if (generation != mBrokerGeneration) {
++            // Disconnect from an attempt that was already abandoned/replaced.
++            return;
++        }
++        boolean wasConnected = mService != null;
+         mService = null;
+         mServiceBinder = null;
++        mConnectedFlavor = null;
++        mFlavorWhenConnected = null;
++        if (mAwaitingBind) {
++            // The broker died mid-connection: fail this sequence now (the next operation
++            // starts a fresh one) instead of leaving waiters hanging until the watchdog.
++            Log.w(TAG, "connect: FAILED stage=disconnected, broker disconnected mid-connect");
++            recordConnectFailure(
++                    LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
++                    "接続の途中で鍵取得サービスとの接続が切れました");
++            teardownConnection();
++            failConnectionWaiters();
++        } else if (wasConnected) {
++            Log.w(TAG, "Folsom service disconnected");
++        }
+     }
+ 
+     private void teardownConnection() {
+         mConnectGeneration++;
+         unbindBrokerConnection();
+         mConnecting = false;
++        mAwaitingBind = false;
++        mService = null;
++        mServiceBinder = null;
++        mConnectedFlavor = null;
++        mFlavorWhenConnected = null;
+         mMainHandler.removeCallbacks(mConnectWatchdog);
+     }
+ 
