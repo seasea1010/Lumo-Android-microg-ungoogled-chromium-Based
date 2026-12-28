@@ -22,7 +22,12 @@ What is touched:
   * Every XTB translation file under the same roots: entries whose
     grit id changed are re-keyed to the new id and the brand word
     inside the translation is replaced the same way, so no locale
-    falls back to English.
+    falls back to English.  A translation may say "Google Chrome"
+    where the English only says "Chrome" (e.g. ja "Google Chrome
+    をデフォルトのブラウザにする" for "Make Chrome your default
+    browser"); that is still this app's product slot, so re-keyed
+    translations get the Google-Chrome replacement too unless the
+    English itself contains "Google Chrome" as a real name.
   * Android values XML (<string> bodies under res*/values*/), e.g.
     the bookmark/search widget titles in channel_constants.xml.
 
@@ -111,8 +116,32 @@ GOOGLE_CHROME_AS_PRODUCT = frozenset({
     "IDS_ACCESSIBILITY_CUSTOM_TAB_MENU_WITH_DOT",
     "IDS_KEYBOARD_SHORTCUT_CHROME_FEATURE_GROUP_HEADER",
     "IDS_CHROME_REENGAGEMENT_NOTIFICATION_2_DESCRIPTION",
+    # Biometric re-auth prompts ("Google Chrome is trying to ...")
+    # and the Pix value-prop line name this app, not the real
+    # Chrome; they ship on Android in components strings.
+    "IDS_PAYMENTS_AUTOFILL_FILLING_MANDATORY_REAUTH",
+    "IDS_PAYMENTS_AUTOFILL_SETTINGS_TOGGLE_MANDATORY_REAUTH",
+    "IDS_PAYMENTS_AUTOFILL_SETTINGS_EDIT_MANDATORY_REAUTH",
+    "IDS_AUTOFILL_AI_FILLING_REAUTH",
+    "IDS_AUTOFILL_AI_VIEWING_REAUTH",
+    "IDS_AUTOFILL_AI_UPDATE_REAUTH_REQUIREMENT",
+    "IDS_PASSWORD_MANAGER_FILLING_REAUTH",
+    "IDS_PASSWORD_MANAGER_TURN_ON_FILLING_REAUTH_WIN",
+    "IDS_PASSWORD_MANAGER_TURN_OFF_FILLING_REAUTH_WIN",
+    "IDS_PIX_ACCOUNT_LINKING_SUCCESS_SCREEN_VALUE_PROP_MESSAGE_1",
+    # Translation-only "Google Chrome": the English says "Chrome"
+    # (default-browser promo) or no brand at all (media-router
+    # "About", uk "About Google Chrome"), but a locale names this
+    # app in full.  Listing a name also forces its translations
+    # through the XTB cleanup even when a conditional English
+    # variant carries no brand word to edit (re-auth variants).
+    "IDS_DEFAULT_BROWSER_PROMO_CARD_TITLE",
+    "IDS_MEDIA_ROUTER_ABOUT",
 })
 
+# "Gemini in Chrome" is a Google service name and stays, but
+# "let Gemini use Chrome auto browse" names this app and must
+# become Lumo (no "Gemini use" lookbehind).
 # The (?<=\\n) alternative: Android strings embed literal "\n"
 # escapes, and a brand word right after one ("...\n\nChrome
 # crashes") must still count as a word start.
@@ -122,7 +151,7 @@ _CHROMIUM_RE = re.compile(
     r"オープンソース|プロジェクト|project))")
 _CHROME_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])|(?<=\\n))"
-    r"(?<!Google )(?<!Gemini in )(?<!Gemini use )"
+    r"(?<!Google )(?<!Gemini in )"
     r"Chrome(?![A-Za-z0-9])"
     r"(?! Web Store)(?!\s*ウェブストア)(?! Refresh)"
     r"(?! Apps)(?! App)(?! apps)(?! app)(?! Browser Cloud)"
@@ -280,7 +309,8 @@ def brand_grd_files(src):
     name_re = re.compile(r'\bname\s*=\s*"([^"]+)"')
     for rel, path in _iter_files(src, {".grd", ".grdp"}):
         text = path.read_text(encoding="utf-8")
-        if "Chrome" not in text and "Chromium" not in text:
+        if "Chrome" not in text and "Chromium" not in text and not any(
+                name in text for name in GOOGLE_CHROME_AS_PRODUCT):
             continue
         try:
             root = ET.fromstring(text.encode("utf-8"))
@@ -312,12 +342,14 @@ def brand_grd_files(src):
                     f"{rel}: grit id collision for {name}")
             nodes = _text_nodes(elem)
             google_too = name in GOOGLE_CHROME_AS_PRODUCT
+            # A listed name is a candidate even when this English
+            # variant carries no brand word: its translations may
+            # still say "Google Chrome" and need the XTB cleanup.
             candidate = any(_has_brand(t) for t in nodes) or (
-                google_too and any(
-                    _GOOGLE_CHROME_RE.search(t) for t in nodes)) or (
-                name in NAME_REWRITES)
+                google_too) or (name in NAME_REWRITES)
             if not candidate or name in NAME_EXCLUDES or (
-                    _is_attribution("".join(nodes))
+                    not google_too
+                    and _is_attribution("".join(nodes))
                     and not any(_CHROME_RE.search(t) for t in nodes)):
                 final_ids.add(old_id)
                 continue
@@ -329,17 +361,41 @@ def brand_grd_files(src):
                 new_body, n = _replace_brand(body, google_too)
             if n == 0:
                 final_ids.add(old_id)
+                if google_too and name not in NAME_REWRITES:
+                    # English unchanged, so the grit id stays; a
+                    # self-mapping op still routes the translations
+                    # through the Google-Chrome cleanup in place.
+                    prev_op = id_ops.get(old_id)
+                    if prev_op is None or prev_op[0] == old_id:
+                        id_ops[old_id] = (old_id, True, None)
                 continue
             new_seg = text[start:body_start] + new_body + "</message>"
             new_elem = ET.fromstring(new_seg.encode("utf-8"))
             new_content = _presentable(new_elem)
             new_id = _grit_message_id(new_content, meaning)
-            op = (new_id, google_too,
+            # XTB flag, wider than the GRD flag: when the English
+            # has no "Google Chrome" of its own, a translation that
+            # says it is naming this app in full (the product slot
+            # was plain "Chrome"/"Chromium"), so replace it there
+            # too.  When the English does contain "Google Chrome"
+            # and the name is not listed, it is a real-name mention
+            # (terms-of-service titles etc.) and stays.
+            xtb_google_too = google_too or not any(
+                _GOOGLE_CHROME_RE.search(t) for t in nodes)
+            op = (new_id, xtb_google_too,
                   NAME_REWRITES[name][1]
                   if name in NAME_REWRITES else None)
-            if old_id in id_ops and id_ops[old_id] != op:
-                raise BrandError(
-                    f"{rel}: {name} re-keyed inconsistently")
+            if old_id in id_ops:
+                prev_new, prev_google, prev_rewrite = id_ops[old_id]
+                if prev_new != new_id or prev_rewrite != op[2]:
+                    raise BrandError(
+                        f"{rel}: {name} re-keyed inconsistently")
+                # Same source text under two names, only one of
+                # them in GOOGLE_CHROME_AS_PRODUCT (e.g. the
+                # payments re-auth prompt): the shared translation
+                # may say "Google Chrome", so keep the wider
+                # replacement for the XTB body.
+                op = (new_id, prev_google or xtb_google_too, op[2])
             id_ops[old_id] = op
             final_ids.add(new_id)
             edits.append((start, end, new_seg))
@@ -371,9 +427,16 @@ def brand_xtb_files(src, id_ops, final_ids):
     if not id_ops:
         return total, files_changed
     dest_ids = {v[0] for v in id_ops.values()}
+    # Destinations whose translation must not keep "Google Chrome"
+    # (see xtb_google_too in brand_grd_files).  Applying it by
+    # destination as well as by source covers merged messages,
+    # where the first translation to claim the destination wins
+    # and may come from the narrower-flagged twin.
+    dest_google_ids = {v[0] for v in id_ops.values() if v[1]}
     for rel, path in _iter_files(src, {".xtb"}):
         text = path.read_text(encoding="utf-8")
-        if not any(f'id="{old}"' in text for old in id_ops):
+        if not any(f'id="{i}"' in text
+                   for i in id_ops.keys() | dest_ids):
             continue
         existing = {}
         for m in _TRANSLATION_RE.finditer(text):
@@ -390,7 +453,8 @@ def brand_xtb_files(src, id_ops, final_ids):
                 # word (the edited English now equals this
                 # message's English), so brand-replace it in place.
                 if old_id in dest_ids:
-                    new_body, n = _replace_brand(body)
+                    new_body, n = _replace_brand(
+                        body, old_id in dest_google_ids)
                     if n:
                         out.append(text[last:m.start()])
                         out.append(f'<translation id="{old_id}">'
@@ -402,9 +466,20 @@ def brand_xtb_files(src, id_ops, final_ids):
             if rewrite_xtb is not None:
                 new_body = rewrite_xtb
             else:
-                new_body, _ = _replace_brand(body, google_too)
+                new_body, _ = _replace_brand(
+                    body, google_too or new_id in dest_google_ids)
             out.append(text[last:m.start()])
-            if old_id in final_ids:
+            if new_id == old_id:
+                # Listed name whose English variant had no brand
+                # word to edit: clean the translation in place,
+                # counting only a real change so a re-run is 0.
+                if new_body != body:
+                    out.append(f'<translation id="{old_id}">'
+                               f"{new_body}</translation>")
+                    changed += 1
+                else:
+                    out.append(m.group(0))
+            elif old_id in final_ids:
                 # An unedited twin still uses the old id; keep the
                 # old entry and add the re-keyed one next to it.
                 out.append(m.group(0))
@@ -527,11 +602,20 @@ def brand_ntp_tiles(src):
 
 
 def check_invariant(src):
-    """No unprotected product-slot string may survive in GRD."""
+    """No unprotected product-slot string may survive, in GRD
+    English or as a translation-only "Google Chrome" in XTB."""
     remaining = []
+    # grit id -> names, for messages whose English is already
+    # branded Lumo (or listed) and contains no real-name
+    # "Google Chrome": a translation of one of these must not
+    # say "Google Chrome" either.
+    branded_ids = {}
     for rel, path in _iter_files(src, {".grd", ".grdp"}):
         text = path.read_text(encoding="utf-8")
-        if "Chrome" not in text and "Chromium" not in text:
+        if "Chrome" not in text and "Chromium" not in text \
+                and "Lumo" not in text and not any(
+                    name in text
+                    for name in GOOGLE_CHROME_AS_PRODUCT):
             continue
         root = ET.fromstring(text.encode("utf-8"))
         for elem in root.iter("message"):
@@ -540,8 +624,15 @@ def check_invariant(src):
                 continue
             try:
                 nodes = _text_nodes(elem)
+                content = _presentable(elem)
             except BrandError:
                 continue
+            if ("Lumo" in content
+                    or name in GOOGLE_CHROME_AS_PRODUCT) and not any(
+                    _GOOGLE_CHROME_RE.search(t) for t in nodes):
+                mid = _grit_message_id(
+                    content, elem.get("meaning") or "")
+                branded_ids.setdefault(mid, set()).add(name)
             if _is_attribution("".join(nodes)) and not any(
                     _CHROME_RE.search(t) for t in nodes):
                 continue
@@ -556,6 +647,19 @@ def check_invariant(src):
                             _GOOGLE_CHROME_RE.search(t)
                             for t in nodes))):
                 remaining.append(f"{rel}: {name}")
+    if branded_ids:
+        for rel, path in _iter_files(src, {".xtb"}):
+            text = path.read_text(encoding="utf-8")
+            if "Google Chrome" not in text:
+                continue
+            for m in _TRANSLATION_RE.finditer(text):
+                if m.group(1) in branded_ids and \
+                        _GOOGLE_CHROME_RE.search(m.group(2)):
+                    names = ",".join(
+                        sorted(branded_ids[m.group(1)]))
+                    remaining.append(
+                        f"{rel}: {names} (translation still "
+                        "says Google Chrome)")
     return remaining
 
 
