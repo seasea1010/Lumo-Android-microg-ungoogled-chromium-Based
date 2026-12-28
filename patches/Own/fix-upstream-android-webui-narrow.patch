@@ -1,0 +1,194 @@
+subject: Make upstream WebUI pages usable at phone width (2026-12-29 audit)
+
+Extensions sub-pages no longer use a fixed 680px layout, internals pages
+(regional capabilities, sync, media, quota, gcm, feed, webapks) wrap or
+scroll instead of overflowing at phone width.
+---
+diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_history.css b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
+index 3c5a484..ffbb092 100644
+--- a/chrome/browser/resources/extensions/activity_log/activity_log_history.css
++++ b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
+@@ -27,6 +27,7 @@ cr-icon-button {
+ }
+ 
+ .activity-table-headings {
++  max-width: 100%;
+   width: var(--activity-log-call-and-count-width);
+ }
+ 
+diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_stream.css b/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
+index 03aaa38..c74174e 100644
+--- a/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
++++ b/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
+@@ -23,6 +23,7 @@ cr-search-field {
+ }
+ 
+ .activity-table-headings {
++  max-width: 100%;
+   width: var(--activity-log-call-and-time-width);
+ }
+ 
+diff --git a/chrome/browser/resources/extensions/keyboard_shortcuts.css b/chrome/browser/resources/extensions/keyboard_shortcuts.css
+index 075b92d..7d8c80e 100644
+--- a/chrome/browser/resources/extensions/keyboard_shortcuts.css
++++ b/chrome/browser/resources/extensions/keyboard_shortcuts.css
+@@ -103,3 +103,9 @@
+   margin-inline-end: 20px;
+   margin-inline-start: 60px;
+ }
++
++@media (max-width: 700px) {
++  .shortcut-card {
++    width: 100%;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/shared_style.css b/chrome/browser/resources/extensions/shared_style.css
+index d1ec505..0968f29 100644
+--- a/chrome/browser/resources/extensions/shared_style.css
++++ b/chrome/browser/resources/extensions/shared_style.css
+@@ -173,3 +173,9 @@ a[href] {
+     padding-inline-start: 0;
+   }
+ }
++
++@media (max-width: 700px) {
++  .page-content {
++    width: 100%;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/site_permissions/site_permissions.css b/chrome/browser/resources/extensions/site_permissions/site_permissions.css
+index 32570ae..11493a0 100644
+--- a/chrome/browser/resources/extensions/site_permissions/site_permissions.css
++++ b/chrome/browser/resources/extensions/site_permissions/site_permissions.css
+@@ -38,3 +38,10 @@
+ cr-link-row {
+   padding-inline-end: 28px;
+ }
++
++@media (max-width: 700px) {
++  #header,
++  #site-permissions-container {
++    width: 100%;
++  }
++}
+diff --git a/chrome/browser/resources/feed_internals/feed_internals.css b/chrome/browser/resources/feed_internals/feed_internals.css
+index 0dba85c..7f77d4e 100644
+--- a/chrome/browser/resources/feed_internals/feed_internals.css
++++ b/chrome/browser/resources/feed_internals/feed_internals.css
+@@ -33,3 +33,7 @@ button {
+ #current-content table td:first-child {
+   width: 15%;
+ }
++
++pre {
++  overflow-x: auto;
++}
+diff --git a/chrome/browser/resources/webapks/about_webapks.css b/chrome/browser/resources/webapks/about_webapks.css
+index 529c936..bca479d 100644
+--- a/chrome/browser/resources/webapks/about_webapks.css
++++ b/chrome/browser/resources/webapks/about_webapks.css
+@@ -36,8 +36,8 @@ body {
+   font-size: 1.2em;
+   font-weight: bold;
+   margin-top: 20px;
++  overflow-wrap: anywhere;
+   padding-inline-end: 5px;
+-  white-space: nowrap;
+ }
+ 
+ .app-property-label {
+@@ -49,6 +49,6 @@ body {
+ 
+ .app-property-value {
+   font-weight: normal;
++  overflow-wrap: anywhere;
+   text-align: start;
+-  white-space: nowrap;
+ }
+diff --git a/components/gcm_driver/resources/gcm_internals.css b/components/gcm_driver/resources/gcm_internals.css
+index d3c3021..7c981e8 100644
+--- a/components/gcm_driver/resources/gcm_internals.css
++++ b/components/gcm_driver/resources/gcm_internals.css
+@@ -45,3 +45,7 @@ th {
+ #android-secret-container.invisible {
+   display: none;
+ }
++
++td {
++  overflow-wrap: anywhere;
++}
+diff --git a/components/sync/service/resources/about.css b/components/sync/service/resources/about.css
+index d8b096e..5464649 100644
+--- a/components/sync/service/resources/about.css
++++ b/components/sync/service/resources/about.css
+@@ -8,7 +8,7 @@
+ 
+ #about-info > div {
+   break-inside: avoid;
+-  width: 350px;
++  width: min(350px, 100%);
+ }
+ 
+ #about-info h2 {
+@@ -155,3 +155,7 @@
+   overflow-x: auto;
+   overflow-y: auto;
+ }
++
++.about-details td {
++  overflow-wrap: anywhere;
++}
+diff --git a/components/webui/regional_capabilities_internals/resources/index.html b/components/webui/regional_capabilities_internals/resources/index.html
+index 33e0a32..9c14360 100644
+--- a/components/webui/regional_capabilities_internals/resources/index.html
++++ b/components/webui/regional_capabilities_internals/resources/index.html
+@@ -19,7 +19,7 @@
+ 
+       div {
+         width: 60%;
+-        min-width: 800px;
++        min-width: min(800px, calc(100% - 20px));
+         margin: 10px auto;
+       }
+ 
+@@ -31,6 +31,7 @@
+       td {
+         text-align: start;
+         padding-inline-start: 5px;
++        overflow-wrap: anywhere;
+       }
+     </style>
+   </head>
+diff --git a/content/browser/resources/media/media_internals.css b/content/browser/resources/media/media_internals.css
+index 7395196..3be8ab8 100644
+--- a/content/browser/resources/media/media_internals.css
++++ b/content/browser/resources/media/media_internals.css
+@@ -474,7 +474,7 @@ pre {
+ }
+ 
+ #audio-panel .tree-item {
+-  width: 400px;
++  width: min(400px, 100%);
+ }
+ 
+ #close-player-view-button {
+diff --git a/content/browser/resources/quota/quota_internals.css b/content/browser/resources/quota/quota_internals.css
+index dd42c90..7b9dc2c 100644
+--- a/content/browser/resources/quota/quota_internals.css
++++ b/content/browser/resources/quota/quota_internals.css
+@@ -70,3 +70,15 @@ th {
+ #simulate-storage-pressure-activation-message {
+   color: red;
+ }
++
++@media (max-width: 600px) {
++  .disk-availability-table,
++  .eviction-statistics-table {
++    width: 100%;
++  }
++
++  td,
++  th {
++    overflow-wrap: anywhere;
++  }
++}
