@@ -1,0 +1,480 @@
+subject: Add full-page screenshot menu item (Android port of desktop 0017)
+
+The app menu always carries a full-page screenshot item, separate
+from the stock long-screenshot share flow. Capture runs in native
+code through the DevTools protocol (Page.captureScreenshot with
+captureBeyondViewport), exactly like desktop; the PNG is saved to
+Pictures/Lumo through MediaStore and offered through the share
+sheet. Hidden in incognito, like desktop. A 60-second timeout
+reports failure instead of leaving the capture hanging.
+---
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 945f643..555cd86 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -2869,6 +2869,7 @@ if (_is_default_toolchain) {
+       "java/src/org/chromium/chrome/browser/lens/LensPolicyUtils.java",
+       "java/src/org/chromium/chrome/browser/login/ChromeHttpAuthHandler.java",
+       "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
++      "java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java",
+       "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+       "java/src/org/chromium/chrome/browser/media/AutoPictureInPicturePermissionController.java",
+       "java/src/org/chromium/chrome/browser/media/DocumentPictureInPictureActivity.java",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 30576c8..d1049b4 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -37,6 +37,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index cb809f5..679efc7 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -234,6 +234,7 @@ found in the LICENSE file.
+     <item type="id" name="divider_line_id" />
+     <item type="id" name="download_page_id" />
+     <item type="id" name="downloads_menu_id" />
++    <item type="id" name="lumo_full_page_screenshot_menu_id" />
+     <item type="id" name="duplicate_tab_menu_id" />
+     <item type="id" name="enable_price_tracking_menu_id" />
+     <item type="id" name="exit_id" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index bb93efd..0101edd 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -4902,6 +4902,13 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+             getTabCreator(getCurrentTabModel().isIncognito())
+                     .createNewTab(params, TabLaunchType.FROM_CHROME_UI, currentTab);
+             RecordUserAction.record("MobileMenuChromeWebstore");
++        } else if (id == R.id.lumo_full_page_screenshot_menu_id) {
++            // Lumo: full-page screenshot of the current tab (desktop patch 0017).
++            if (currentTab != null && currentTab.getWebContents() != null) {
++                org.chromium.chrome.browser.lumo.LumoFullPageScreenshot.capture(
++                        this, currentTab.getWebContents());
++            }
++            RecordUserAction.record("MobileMenuLumoFullPageScreenshot");
+         } else if (id == R.id.exit_id) {
+             ApplicationLifetime.terminate(false);
+         } else if (id == R.id.close_all_tabs_menu_id) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java
+new file mode 100644
+index 0000000..4290b3a
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java
+@@ -0,0 +1,132 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.content.ContentValues;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Environment;
++import android.provider.MediaStore;
++import android.util.Base64;
++import android.widget.Toast;
++
++import org.jni_zero.CalledByNative;
++import org.jni_zero.JniType;
++import org.jni_zero.NativeMethods;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.content_public.browser.WebContents;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.OutputStream;
++import java.lang.ref.WeakReference;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.Locale;
++
++/**
++ * Full-page screenshot (Android port of Lumo desktop patch 0017). The app-menu item is always
++ * present, separate from the stock long-screenshot share flow. Capture itself runs in native code
++ * through the DevTools protocol (Page.captureScreenshot with captureBeyondViewport), exactly like
++ * desktop; the PNG comes back here as base64 and is saved to Pictures/Lumo through MediaStore,
++ * then offered through the share sheet.
++ */
++@NullMarked
++public final class LumoFullPageScreenshot {
++    private static @Nullable WeakReference<Activity> sPendingActivity;
++
++    private LumoFullPageScreenshot() {}
++
++    /** Starts capturing {@code webContents}; the result is saved and shared from {@code activity}. */
++    public static void capture(Activity activity, WebContents webContents) {
++        sPendingActivity = new WeakReference<>(activity);
++        Toast.makeText(activity, R.string.lumo_screenshot_capturing, Toast.LENGTH_SHORT).show();
++        LumoFullPageScreenshotJni.get().capture(webContents);
++    }
++
++    @CalledByNative
++    private static void onCaptureResult(@JniType("std::string") String base64Png) {
++        Activity activity = sPendingActivity == null ? null : sPendingActivity.get();
++        sPendingActivity = null;
++        if (activity == null || activity.isFinishing()) return;
++        if (base64Png.isEmpty()) {
++            Toast.makeText(activity, R.string.lumo_screenshot_failed, Toast.LENGTH_LONG).show();
++            return;
++        }
++        byte[] png;
++        try {
++            png = Base64.decode(base64Png, Base64.DEFAULT);
++        } catch (IllegalArgumentException e) {
++            Toast.makeText(activity, R.string.lumo_screenshot_failed, Toast.LENGTH_LONG).show();
++            return;
++        }
++        String fileName =
++                "lumo-screenshot-"
++                        + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date())
++                        + ".png";
++        Uri savedUri = saveToPictures(activity, fileName, png);
++        if (savedUri == null) {
++            Toast.makeText(activity, R.string.lumo_screenshot_failed, Toast.LENGTH_LONG).show();
++            return;
++        }
++        Toast.makeText(
++                        activity,
++                        activity.getString(R.string.lumo_screenshot_saved, fileName),
++                        Toast.LENGTH_LONG)
++                .show();
++        Intent share = new Intent(Intent.ACTION_SEND);
++        share.setType("image/png");
++        share.putExtra(Intent.EXTRA_STREAM, savedUri);
++        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++        activity.startActivity(
++                Intent.createChooser(
++                        share, activity.getString(R.string.lumo_screenshot_share_title)));
++    }
++
++    private static @Nullable Uri saveToPictures(Activity activity, String fileName, byte[] png) {
++        try {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                ContentValues values = new ContentValues();
++                values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
++                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
++                values.put(
++                        MediaStore.Images.Media.RELATIVE_PATH,
++                        Environment.DIRECTORY_PICTURES + "/Lumo");
++                Uri uri =
++                        activity.getContentResolver()
++                                .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
++                if (uri == null) return null;
++                try (OutputStream out = activity.getContentResolver().openOutputStream(uri)) {
++                    if (out == null) return null;
++                    out.write(png);
++                }
++                return uri;
++            }
++            File dir =
++                    new File(
++                            Environment.getExternalStoragePublicDirectory(
++                                    Environment.DIRECTORY_PICTURES),
++                            "Lumo");
++            if (!dir.exists() && !dir.mkdirs()) return null;
++            File file = new File(dir, fileName);
++            try (FileOutputStream out = new FileOutputStream(file)) {
++                out.write(png);
++            }
++            return Uri.fromFile(file);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    @NativeMethods
++    public interface Natives {
++        void capture(WebContents webContents);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index a2f03b3..a7da2d5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -428,6 +428,11 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Downloads
+         modelList.add(buildDownloadsItem());
+ 
++        // Lumo: full-page screenshot, always in the menu (desktop patch 0017).
++        if (!isIncognitoShowing()) {
++            modelList.add(buildLumoFullPageScreenshotItem());
++        }
++
+         // Bookmarks
+         modelList.add(mBookmarksItemBuilder.buildBookmarksItem(shouldShowIconBeforeItem));
+ 
+@@ -672,6 +677,11 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Downloads
+         modelList.add(buildDownloadsItem());
+ 
++        // Lumo: full-page screenshot, always in the menu (desktop patch 0017).
++        if (!isIncognitoShowing()) {
++            modelList.add(buildLumoFullPageScreenshotItem());
++        }
++
+         // Bookmarks
+         modelList.add(mBookmarksItemBuilder.buildBookmarksParentItem(currentTab));
+ 
+@@ -1107,6 +1117,20 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         isMenuIconAtStart()));
+     }
+ 
++    private ListItem buildLumoFullPageScreenshotItem() {
++        return new ListItem(
++                AppMenuHandler.AppMenuItemType.STANDARD,
++                AppMenuItemUtils.buildModelForStandardMenuItem(
++                        mContext,
++                        getAppMenuItemTheme(),
++                        R.id.lumo_full_page_screenshot_menu_id,
++                        R.string.lumo_full_page_screenshot,
++                        shouldShowIconBeforeItem()
++                                ? R.drawable.long_screenshot
++                                : Resources.ID_NULL,
++                        isMenuIconAtStart()));
++    }
++
+     private boolean shouldShowSaveAndShareItem(
+             @Nullable Tab currentTab,
+             boolean isNativePage,
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 9218aa7..476664f 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1023,6 +1023,8 @@ source_set("core") {
+     "intranet_redirect_detector.cc",
+     "lumo/lumo_extension_update_notifier.cc",
+     "lumo/lumo_extension_update_notifier.h",
++    "lumo/lumo_full_page_screenshot.cc",
++    "lumo/lumo_full_page_screenshot.h",
+     "lumo/lumo_site_block.cc",
+     "lumo/lumo_site_block.h",
+     "lumo/lumo_sync_diagnostics.cc",
+diff --git a/chrome/browser/lumo/lumo_full_page_screenshot.cc b/chrome/browser/lumo/lumo_full_page_screenshot.cc
+new file mode 100644
+index 0000000..8b8aa71
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_full_page_screenshot.cc
+@@ -0,0 +1,151 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_full_page_screenshot.h"
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/android/jni_android.h"
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "base/values.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/devtools_agent_host_client.h"
++#include "content/public/browser/web_contents.h"
++
++// Must come after headers that provide symbols used by @JniType.
++#include "chrome/android/chrome_jni_headers/LumoFullPageScreenshot_jni.h"
++
++namespace lumo::full_page_screenshot {
++namespace {
++
++// Self-owning DevTools client for one full-page capture, mirroring the
++// desktop client in patch 0017. Unlike desktop it does not write a
++// file or post a notification itself: Android saving goes through
++// MediaStore in Java, so the base64 PNG is handed over as-is.
++class CaptureClient : public content::DevToolsAgentHostClient {
++ public:
++  explicit CaptureClient(scoped_refptr<content::DevToolsAgentHost> host)
++      : host_(std::move(host)) {}
++
++  bool Start() {
++    if (!host_->AttachClient(this)) {
++      delete this;
++      return false;
++    }
++    // A capture that never answers must not leak the client (or leave
++    // the Java side waiting forever).
++    timeout_.Start(FROM_HERE, base::Seconds(60),
++                   base::BindOnce(&CaptureClient::OnTimeout,
++                                  weak_factory_.GetWeakPtr()));
++    SendCommand(1, "Page.enable", base::DictValue());
++    return true;
++  }
++
++  // content::DevToolsAgentHostClient:
++  void DispatchProtocolMessage(content::DevToolsAgentHost* agent_host,
++                               base::span<const uint8_t> message) override {
++    std::optional<base::Value> parsed = base::JSONReader::Read(
++        std::string_view(reinterpret_cast<const char*>(message.data()),
++                         message.size()),
++        base::JSON_PARSE_RFC);
++    if (!parsed || !parsed->is_dict()) {
++      return;
++    }
++    const base::DictValue& dict = parsed->GetDict();
++    const int id = dict.FindInt("id").value_or(0);
++    if (id == 1) {
++      base::DictValue params;
++      params.Set("format", "png");
++      params.Set("captureBeyondViewport", true);
++      params.Set("fromSurface", true);
++      SendCommand(2, "Page.captureScreenshot", std::move(params));
++      return;
++    }
++    if (id == 2) {
++      const base::DictValue* result = dict.FindDict("result");
++      const std::string* data =
++          result ? result->FindString("data") : nullptr;
++      ReportResult(data ? *data : std::string());
++      Finish();
++    }
++  }
++
++  void AgentHostClosed(content::DevToolsAgentHost* agent_host) override {
++    // The host is gone, so there is nothing to detach from; report the
++    // failure and clean up.
++    host_ = nullptr;
++    ReportResult(std::string());
++    delete this;
++  }
++
++ private:
++  void SendCommand(int id, const char* method, base::DictValue params) {
++    base::DictValue command;
++    command.Set("id", id);
++    command.Set("method", method);
++    command.Set("params", std::move(params));
++    std::string json;
++    base::JSONWriter::Write(command, &json);
++    host_->DispatchProtocolMessage(
++        this, std::vector<uint8_t>(json.begin(), json.end()));
++  }
++
++  void OnTimeout() {
++    ReportResult(std::string());
++    Finish();
++  }
++
++  void ReportResult(const std::string& base64_png) {
++    if (reported_) {
++      return;
++    }
++    reported_ = true;
++    Java_LumoFullPageScreenshot_onCaptureResult(
++        base::android::AttachCurrentThread(), base64_png);
++  }
++
++  void Finish() {
++    timeout_.Stop();
++    if (host_) {
++      host_->DetachClient(this);
++    }
++    delete this;
++  }
++
++  scoped_refptr<content::DevToolsAgentHost> host_;
++  base::OneShotTimer timeout_;
++  bool reported_ = false;
++  base::WeakPtrFactory<CaptureClient> weak_factory_{this};
++};
++
++}  // namespace
++
++void Capture(content::WebContents* web_contents) {
++  if (!web_contents) {
++    Java_LumoFullPageScreenshot_onCaptureResult(
++        base::android::AttachCurrentThread(), std::string());
++    return;
++  }
++  (new CaptureClient(
++       content::DevToolsAgentHost::GetOrCreateForTab(web_contents)))
++      ->Start();
++}
++
++}  // namespace lumo::full_page_screenshot
++
++// JNI entry point for LumoFullPageScreenshot.capture(WebContents).
++static void JNI_LumoFullPageScreenshot_Capture(
++    JNIEnv* env,
++    content::WebContents* web_contents) {
++  lumo::full_page_screenshot::Capture(web_contents);
++}
+diff --git a/chrome/browser/lumo/lumo_full_page_screenshot.h b/chrome/browser/lumo/lumo_full_page_screenshot.h
+new file mode 100644
+index 0000000..b647aa8
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_full_page_screenshot.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_FULL_PAGE_SCREENSHOT_H_
++#define CHROME_BROWSER_LUMO_LUMO_FULL_PAGE_SCREENSHOT_H_
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace lumo::full_page_screenshot {
++
++// Captures the whole page of |web_contents| as a PNG through the
++// DevTools protocol (Page.captureScreenshot with
++// captureBeyondViewport), like Lumo desktop patch 0017, and hands the
++// base64-encoded PNG to Java
++// (LumoFullPageScreenshot.onCaptureResult), which saves it to
++// Pictures/Lumo and offers the share sheet. An empty string reports
++// failure. The capture client owns itself and finishes
++// asynchronously.
++void Capture(content::WebContents* web_contents);
++
++}  // namespace lumo::full_page_screenshot
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_FULL_PAGE_SCREENSHOT_H_
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 2b1bec3..4e70f37 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8865,6 +8865,22 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         テスト結果を読み取れませんでした
+       </message>
+ 
++      <message name="IDS_LUMO_FULL_PAGE_SCREENSHOT" desc="App menu item that saves a full-page screenshot of the current tab (Android port of desktop patch 0017).">
++        ページ全体のスクリーンショットを保存
++      </message>
++      <message name="IDS_LUMO_SCREENSHOT_CAPTURING" desc="Shown while a Lumo full-page screenshot is being captured.">
++        ページ全体を撮影しています…
++      </message>
++      <message name="IDS_LUMO_SCREENSHOT_SAVED" desc="Shown when a Lumo full-page screenshot has been saved to Pictures/Lumo; names the file.">
++        <ph name="FILE_NAME">$1<ex>lumo-screenshot-20261229-120000.png</ex></ph> を Pictures/Lumo に保存しました
++      </message>
++      <message name="IDS_LUMO_SCREENSHOT_FAILED" desc="Shown when a Lumo full-page screenshot could not be captured or saved.">
++        スクリーンショットを保存できませんでした
++      </message>
++      <message name="IDS_LUMO_SCREENSHOT_SHARE_TITLE" desc="Title of the share sheet offered after saving a Lumo full-page screenshot.">
++        スクリーンショットを共有
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
