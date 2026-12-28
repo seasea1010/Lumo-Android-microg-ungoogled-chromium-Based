@@ -163,7 +163,7 @@ License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
  
 +        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(ContextUtils.getApplicationContext())) {
 +                TintedCompositorButton newTabButton = layoutHelper.getNewTabButton();
-+                if (newTabButton.isVisible()) {
++                if (newTabButton != null && newTabButton.isVisible()) {
 +                   rightPaddingDp += newTabButton.getWidth() + layoutHelper.getNewTabBtnVisualOffset()
 +                        + StripLayoutGroupTitle.REORDER_BACKGROUND_PADDING_END;
 +                }
