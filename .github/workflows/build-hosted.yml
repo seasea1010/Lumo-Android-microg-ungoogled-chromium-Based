@@ -52,6 +52,7 @@ jobs:
     needs: build
     if: ${{ inputs.release_name != '' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -84,6 +85,7 @@ jobs:
     # build, and while the LUMO_RELEASES_TOKEN secret is not
     # registered the job skips quietly (see the gate step).
     continue-on-error: true
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -189,6 +191,11 @@ jobs:
     needs: [build, release]
     if: ${{ always() && contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Least privilege: only reads the run's jobs and their logs via
+    # the API. No checkout, no contents access.
+    permissions:
+      actions: read
     steps:
       - name: Notify build failure
         shell: bash
@@ -209,9 +216,30 @@ jobs:
           # so the woken agent can identify the cause without reopening the
           # log in a browser. Best-effort: if retrieval fails, EXCERPT stays
           # empty and the notification is still sent without it.
+          # Do not use `gh run view --log-failed` here: this job runs while
+          # the run is still in progress, and that command returns nothing
+          # until the whole run completes (that was why log_excerpt kept
+          # arriving empty). Logs of already-completed failed jobs are
+          # available mid-run, so enumerate them via the API and fetch
+          # each job's log individually. The logs endpoint answers with a
+          # redirect to the log download, hence curl -L (same pattern as
+          # the artifact download in publish-release above).
           EXCERPT=""
           LOG_TMP=$(mktemp)
-          gh run view "$GITHUB_RUN_ID" --log-failed >"$LOG_TMP" 2>/dev/null
+          FAILED_JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.status == "completed" and .conclusion == "failure") | "\(.id)\t\(.name)"' 2>/dev/null)
+          if [ -n "$FAILED_JOBS" ]; then
+            while IFS=$'\t' read -r job_id job_name; do
+              [ -n "$job_id" ] || continue
+              echo "=== failed job: ${job_name} (${job_id}) ===" >>"$LOG_TMP"
+              curl -fsSL --max-time 120 \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/jobs/${job_id}/logs" \
+                  >>"$LOG_TMP" 2>/dev/null || true
+              echo >>"$LOG_TMP"
+            done <<<"$FAILED_JOBS"
+          fi
           if [ -s "$LOG_TMP" ]; then
             EXCERPT=$( { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG_TMP" | cut -c1-500 | grep -B 3 -A 8 -E 'FAILED:|error:' | head -n 70
                          echo '... (tail of failed log) ...'
