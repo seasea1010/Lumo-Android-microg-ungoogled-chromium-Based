@@ -5,8 +5,13 @@ square Lumo icon (navy square + single cyan L, no glow/gradient/gloss).
 - app_icon.png: the square composition resized as-is.
 - layered_app_icon_background.png: solid navy.
 - layered_app_icon.png: the L extracted (alpha = fraction along navy->cyan),
-  forced to the flat cyan, placed at 90% scale centered for adaptive-icon
-  safe zones.
+  forced to the flat cyan, placed at 2/3 scale centered.  The adaptive-icon
+  canvas is 108dp and launchers display the central 72dp, so 2/3 maps the
+  square Windows composition onto the visible area unchanged (same L size,
+  position and margins as the Windows icon; 90% enlarged it 1.35x and the
+  circle mask clipped it).
+- monochrome_app_icon.png: same placement, white with the L alpha, for the
+  themed (monochrome) icon layer.
 
 Usage: generate-icons.py <path-to-lumo-icon-square-1600.png> <repo-root>
 """
@@ -48,12 +53,16 @@ def main() -> None:
         Image.new("RGB", (lay_sz, lay_sz), (25, 29, 73)).save(
             f"{out}/layered_app_icon_background.png"
         )
-        inner_sz = int(lay_sz * 0.9)
+        inner_sz = lay_sz * 2 // 3
         inner = fg_img.resize((inner_sz, inner_sz), Image.LANCZOS)
         canvas = Image.new("RGBA", (lay_sz, lay_sz), (0, 0, 0, 0))
         off = (lay_sz - inner_sz) // 2
         canvas.paste(inner, (off, off), inner)
         canvas.save(f"{out}/layered_app_icon.png")
+        mono = np.zeros((lay_sz, lay_sz, 4), dtype=np.uint8)
+        mono[:, :, 0:3] = 255
+        mono[:, :, 3] = np.array(canvas)[:, :, 3]
+        Image.fromarray(mono, "RGBA").save(f"{out}/monochrome_app_icon.png")
         print(density, "done")
 
 
