@@ -1,0 +1,69 @@
+subject: Add Lumo credits to the version page (desktop patches 0003/0004)
+
+chrome://version gains the Lumo credits under the copyright line and the
+company name links to the Lumo repository, like on desktop. The Android
+text credits Chromium (not Thorium, which is not the Android base) and
+uBlock Origin (bundled here; uBlock Origin Scope is not, so it is not
+credited). Narrow screens left-align the credits for readability.
+---
+diff --git a/components/webui/version/resources/about_version.css b/components/webui/version/resources/about_version.css
+index 5b7c6b0..0474667 100644
+--- a/components/webui/version/resources/about_version.css
++++ b/components/webui/version/resources/about_version.css
+@@ -73,6 +73,18 @@ body {
+   text-align: end;
+ }
+ 
++/* Lumo credits (desktop patches 0003/0004, Android form). */
++#lumo_credits {
++  font-size: 0.7em;
++  margin-top: 8px;
++  text-align: end;
++  word-break: break-word;
++}
++
++#lumo_credits > div {
++  margin-top: 6px;
++}
++
+ #useragent {
+   font-family: monospace;
+ }
+diff --git a/components/webui/version/resources/about_version.html b/components/webui/version/resources/about_version.html
+index 343e63a..6cb1caf 100644
+--- a/components/webui/version/resources/about_version.html
++++ b/components/webui/version/resources/about_version.html
+@@ -48,8 +48,14 @@ about:version template page
+           <img alt="$i18n{logo_alt_text}" src="images/product_logo.png">
+         </picture>
+ </if>
+-        <div id="company">$i18n{company}</div>
++        <div id="company"><a target="_blank" rel="noopener" href="https://github.com/seasea1010/Lumo-Browser">$i18n{company}</a></div>
+         <div id="copyright">$i18n{copyright}</div>
++        <div id="lumo_credits">
++          <div>Created by seasea1010</div>
++          <div>このブラウザは、AI（Muse）の全面的な支援を受けて作られました。企画と指示は seasea1010、実装とビルド作業の大部分は AI が担当しています。</div>
++          <div>Lumo Android は Chromium をもとにしています。Chromium は BSD ライセンスで公開されているオープンソースソフトウェアで、そのライセンス条項と帰属表示はこのビルドにも保持されています。</div>
++          <div>uBlock Origin は、Raymond Hill（gorhill）氏と協力者による広範囲なコンテンツブロッカーで、Lumo に同梱されています。ライセンスは GNU General Public License v3（GPLv3）です。ソースコード：https://github.com/gorhill/uBlock</div>
++        </div>
+       </div>
+       <table id="inner" cellpadding="0" cellspacing="0" border="0">
+         <tr><td class="label">$i18n{application_label}</td>
+diff --git a/components/webui/version/resources/about_version_mobile.css b/components/webui/version/resources/about_version_mobile.css
+index 2687c8f..d243abd 100644
+--- a/components/webui/version/resources/about_version_mobile.css
++++ b/components/webui/version/resources/about_version_mobile.css
+@@ -20,5 +20,13 @@
+     float: none;
+     margin-left: auto;
+     margin-right: auto;
++    width: auto;
++  }
++
++  /* Long credit lines are hard to read right-aligned on a phone. */
++  #company,
++  #copyright,
++  #lumo_credits {
++    text-align: left;
+   }
+ }
