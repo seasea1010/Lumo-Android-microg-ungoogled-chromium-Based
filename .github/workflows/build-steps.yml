@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - name: Prepare runner
         shell: bash
         env:
@@ -51,6 +53,7 @@ jobs:
           path: build-tree.tar.zst
           retention-days: 1
           overwrite: true
+          if-no-files-found: error
           compression-level: 0
 
   part-01:
@@ -62,6 +65,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -83,6 +88,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -103,6 +110,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -123,6 +132,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -143,6 +154,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -163,6 +176,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -183,6 +198,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -203,6 +220,8 @@ jobs:
       status: ${{ steps.stage.outputs.status }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - id: stage
         uses: ./.github/actions/build-stage
         with:
@@ -226,3 +245,17 @@ jobs:
         with:
           subject-path: |
             rel/ChromePublic_${{ inputs.architecture }}.apk
+
+  verify-completed:
+    # A relay that is still 'running' after part-08 must fail loudly:
+    # without this job the reusable workflow concluded success with no
+    # release artifact, no publish and no failure notification.
+    needs: [part-01, part-02, part-03, part-04, part-05, part-06, part-07, part-08]
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.outputs.status, 'completed') }}
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        run: |
+          echo "FATAL: relay exhausted all 8 stages without completing the build."
+          echo "Resume from this run (source_run_id) or start a clean build."
+          exit 1
