@@ -30,9 +30,9 @@ diff --git a/third_party/devtools-frontend/src/config/gni/i18n.gni b/third_party
 diff --git a/third_party/devtools-frontend/src/config/gni/devtools_grd_files.gni b/third_party/devtools-frontend/src/config/gni/devtools_grd_files.gni
 --- a/third_party/devtools-frontend/src/config/gni/devtools_grd_files.gni
 +++ b/third_party/devtools-frontend/src/config/gni/devtools_grd_files.gni
-@@ -331,4 +331,5 @@
+@@ -327,4 +327,5 @@
    "front_end/core/i18n/i18n.js",
    "front_end/core/i18n/locales/en-US.json",
 +  "front_end/core/i18n/locales/ja.json",
    "front_end/core/i18n/locales/zh.json",
-   "front_end/core/platform/api/api.js",
+   "front_end/core/platform/browser/browser.js",
