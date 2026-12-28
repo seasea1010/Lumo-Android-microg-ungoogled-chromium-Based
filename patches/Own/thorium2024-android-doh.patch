@@ -1,0 +1,177 @@
+subject: Thorium2024 Android: DoH minimal headers, keep DoH on managed devices
+
+- reduce-doh-request-headers: DoH requests carry LOAD_MINIMAL_HEADERS
+  so no Referer/User-Agent/Accept-Language and no brotli/zstd
+  advertisement is sent to the DoH server (IETF DoH draft guidance).
+  The url_request_http_job hunk context is trimmed where the earlier
+  Own/opera-store-user-agent patch inserts its Opera UA block.
+- keep-doh-enabled-on-managed-devices: ShouldDisableDohForManaged /
+  ForParentalControls always return false, so an MDM/owner app no
+  longer silently turns Secure DNS off on Android. (Bromite
+  DoH-secure-mode-by-default already removed the parental-controls
+  call site; this removes the remaining managed-device check.)
+  Windows-only include/function removals are kept from upstream so
+  the file stays identical in shape to Thorium's.
+---
+diff --git a/net/base/load_flags_list.h b/net/base/load_flags_list.h
+index c10df92f30b12..7d3806e1a66b1 100644
+--- a/net/base/load_flags_list.h
++++ b/net/base/load_flags_list.h
+@@ -123,4 +123,8 @@ LOAD_FLAG(SHOULD_BYPASS_HSTS, 1 << 18)
+ // compromised renderer concern is acceptable.
+ LOAD_FLAG(IS_MAIN_FRAME_ORIGIN_RECENTLY_ACCESSED, 1 << 19)
+ 
+-// See note at top of file about why adding LoadFlags is often a bad idea.
++// This load will not send Accept-Language or User-Agent headers, and not
++// advertise brotli or zstd encoding.
++// Used to comply with IETF (draft) DNS-over-HTTPS:
++// "Implementors SHOULD NOT set non-essential HTTP headers in DoH client requests."
++LOAD_FLAG(MINIMAL_HEADERS, 1 << 20)
+diff --git a/net/dns/dns_http_attempt.cc b/net/dns/dns_http_attempt.cc
+index 1f049eb708cd2..32184d34ccb6c 100644
+--- a/net/dns/dns_http_attempt.cc
++++ b/net/dns/dns_http_attempt.cc
+@@ -176,7 +176,7 @@ DnsHTTPAttempt::DnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
+   // avoid deadlock and enable the use of preconfigured IP addresses.
+   request_->SetSecureDnsPolicy(SecureDnsPolicy::kBootstrap);
+   request_->SetLoadFlags(request_->load_flags() | LOAD_DISABLE_CACHE |
+-                         LOAD_BYPASS_PROXY);
++                         LOAD_MINIMAL_HEADERS | LOAD_BYPASS_PROXY);
+   request_->set_disallow_credentials();
+   request_->set_isolation_info(GetDohIsolationInfo());
+ }
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+index c909310d20200..126c54eab6dbe 100644
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -472,18 +472,22 @@ void URLRequestHttpJob::Start() {
+   // fields in the referrer.
+   GURL referrer(request_->referrer());
+ 
+-  // Our consumer should have made sure that this is a safe referrer (e.g. via
+-  // URLRequestJob::ComputeReferrerForPolicy).
+-  if (referrer.is_valid()) {
+-    std::string referer_value = referrer.spec();
+-    request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
+-                                          referer_value);
++  if (!(request_info_.load_flags & LOAD_MINIMAL_HEADERS)) {
++    // Our consumer should have made sure that this is a safe referrer (e.g. via
++    // URLRequestJob::ComputeReferrerForPolicy).
++    if (referrer.is_valid()) {
++      std::string referer_value = referrer.spec();
++      request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
++                                            referer_value);
++    }
+   }
+ 
+-  request_info_.extra_headers.SetHeaderIfMissing(
+-      HttpRequestHeaders::kUserAgent,
+-      http_user_agent_settings_ ? http_user_agent_settings_->GetUserAgent()
+-                                : std::string());
++  if (!(request_info_.load_flags & LOAD_MINIMAL_HEADERS)) {
++    request_info_.extra_headers.SetHeaderIfMissing(
++        HttpRequestHeaders::kUserAgent,
++        http_user_agent_settings_ ? http_user_agent_settings_->GetUserAgent()
++                                  : std::string());
++  }
+ 
+   AddExtraHeaders();
+ 
+@@ -743,10 +747,13 @@ void URLRequestHttpJob::StartTransactionInternal() {
+ void URLRequestHttpJob::AddExtraHeaders() {
+   request_info_.extra_headers.SetAcceptEncodingIfMissing(
+       request()->url(), request()->accepted_stream_types(),
+-      request()->context()->enable_brotli(),
+-      request()->context()->enable_zstd());
++      !(request_info_.load_flags & LOAD_MINIMAL_HEADERS) &&
++          request()->context()->enable_brotli(),
++      !(request_info_.load_flags & LOAD_MINIMAL_HEADERS) &&
++          request()->context()->enable_zstd());
+ 
+-  if (http_user_agent_settings_) {
++  if (!(request_info_.load_flags & LOAD_MINIMAL_HEADERS) &&
++      http_user_agent_settings_) {
+     // Only add default Accept-Language if the request didn't have it
+     // specified.
+     std::string accept_language =
+diff --git a/chrome/browser/net/stub_resolver_config_reader.cc b/chrome/browser/net/stub_resolver_config_reader.cc
+index e30c6edaa5f65..80d7302b46b88 100644
+--- a/chrome/browser/net/stub_resolver_config_reader.cc
++++ b/chrome/browser/net/stub_resolver_config_reader.cc
+@@ -20,12 +20,10 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+-#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/net/default_dns_over_https_config_source.h"
+ #include "chrome/browser/net/dns_over_https_config_source.h"
+ #include "chrome/browser/net/secure_dns_config.h"
+ #include "chrome/browser/net/secure_dns_util.h"
+-#include "chrome/browser/policy/chrome_browser_policy_connector.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_registry_simple.h"
+@@ -46,20 +44,13 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+-#include "base/enterprise_util.h"
+ #include "base/scoped_native_library.h"
+-#include "base/win/win_util.h"
+ #include "base/win/windows_version.h"
+-#include "chrome/browser/win/parental_controls.h"
+ #endif
+ 
+ namespace {
+ 
+ #if BUILDFLAG(IS_WIN)
+-bool ShouldDisableDohForWindowsParentalControls() {
+-  return GetWinParentalControls().web_filter;
+-}
+-
+ // Defines the base::Feature for controlling the ZTDNS check.
+ BASE_FEATURE(kZeroTrustDNS, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+@@ -243,42 +234,11 @@ void StubResolverConfigReader::UpdateNetworkService(bool record_metrics) {
+ }
+ 
+ bool StubResolverConfigReader::ShouldDisableDohForManaged() {
+-// This function ignores cloud policies which are loaded on a per-profile basis.
+-#if BUILDFLAG(IS_ANDROID)
+-  // Check for MDM/management/owner apps. android_has_owner_ is true if either a
+-  // device or policy owner app is discovered by
+-  // GetAndroidEnterpriseInfoState(). If android_has_owner_ is nullopt, take a
+-  // value of false so that we don't disable DoH during the async check.
+-
+-  // Because Android policies can only be loaded with owner apps this is
+-  // sufficient to check for the prescences of policies as well.
+-  if (android_has_owner_.value_or(false))
+-    return true;
+-#elif BUILDFLAG(IS_WIN)
+-  // TODO(crbug.com/40229843): What is the correct function to use here? (This
+-  // may or may not obsolete the following TODO)
+-  // TODO(crbug.com/40223626): For legacy compatibility, this uses
+-  // IsEnterpriseDevice() which effectively equates to a domain join check.
+-  // Consider whether this should use IsManagedDevice() instead.
+-  if (base::win::IsEnrolledToDomain())
+-    return true;
+-#endif
+-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+-  if (g_browser_process->browser_policy_connector()->HasMachineLevelPolicies())
+-    return true;
+-#endif
+   return false;
+ }
+ 
+ bool StubResolverConfigReader::ShouldDisableDohForParentalControls() {
+-  if (parental_controls_testing_override_.has_value())
+-    return parental_controls_testing_override_.value();
+-
+-#if BUILDFLAG(IS_WIN)
+-  return ShouldDisableDohForWindowsParentalControls();
+-#else
+   return false;
+-#endif
+ }
+ 
+ void StubResolverConfigReader::SetOverrideDnsOverHttpsConfigSource(
