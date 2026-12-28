@@ -45,3 +45,4 @@ fix-upstream-android-strings.patch
 lumo-startup-password-lock-android.patch
 lumo-launch-notify-android.patch
 lumo-site-block-android.patch
+lumo-ntp-customize-android.patch

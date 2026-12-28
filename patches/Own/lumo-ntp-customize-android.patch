@@ -1,0 +1,2424 @@
+subject: Port Lumo new-tab customization (desktop 0050-0052) to Android
+
+Complete port of the desktop new-tab customization to the native Android
+new tab page, keeping the exact version-1 config schema (background /
+clock / greeting / search / shortcuts / widgets / layout / theme) so a
+config exported on one side imports on the other. The customized page is
+a native overlay in Chrome's own visual language with a bottom-right
+customize button; the "Lumo をカスタマイズ" panel edits every desktop
+setting (presets, export/import, reset, background image picker, shortcut
+editor, widget order/width) with instant preview, and switching it off
+restores the standard NTP.
+
+All nine widgets use real data: device clock/calendar, the bookmark
+model, the tab model's recently-closed restore service, the system
+download manager, memo/ToDo prefs, the open tab model and the installed
+package version. Memo, ToDo and the background image stay outside the
+config, as on desktop.
+---
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -562,6 +562,21 @@
+     public static final String LAST_SESSION_BROWSER_PID =
+             "Chrome.CrashReporting.LastSessionBrowserPid";
+ 
++    /** Lumo new-tab customization config JSON (desktop lumo.ntp.config schema). */
++    public static final String LUMO_NTP_CONFIG = "Chrome.LumoNtp.Config";
++
++    /** Whether the Lumo new-tab customization overlay is shown. */
++    public static final String LUMO_NTP_ENABLED = "Chrome.LumoNtp.Enabled";
++
++    /** Lumo new-tab memo widget text, kept outside the config. */
++    public static final String LUMO_NTP_MEMO = "Chrome.LumoNtp.Memo";
++
++    /** Lumo new-tab ToDo widget items as JSON, kept outside the config. */
++    public static final String LUMO_NTP_TODOS = "Chrome.LumoNtp.Todos";
++
++    /** Lumo new-tab local background image as a data URL. */
++    public static final String LUMO_NTP_BACKGROUND_IMAGE = "Chrome.LumoNtp.BackgroundImage";
++
+     public static final String LOCALE_MANAGER_AUTO_SWITCH = "LocaleManager_PREF_AUTO_SWITCH";
+     public static final String LOCALE_MANAGER_MISSING_TIMEZONES =
+             "com.android.chrome.MISSING_TIMEZONES";
+@@ -1200,4 +1215,9 @@
+     @CheckDiscard("Validation is performed in tests and in debug builds.")
+     static List<String> getKeysInUse() {
+         return Arrays.asList(
++                LUMO_NTP_CONFIG,
++                LUMO_NTP_ENABLED,
++                LUMO_NTP_MEMO,
++                LUMO_NTP_TODOS,
++                LUMO_NTP_BACKGROUND_IMAGE,
+                 PURE_BLACK,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpConfig.java b/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpConfig.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpConfig.java
+@@ -0,0 +1,189 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.ntp;
++
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++/**
++ * Lumo new-tab customization settings for Android: a complete port of the
++ * desktop patches 0050-0052 schema (version 1). The whole customization is
++ * one JSON object with background / clock / greeting / search / shortcuts /
++ * widgets / layout / theme sections, identical in shape to the desktop
++ * lumo.ntp.config dictionary so an exported config can be imported on either
++ * side. Memo text, ToDo items and the local background image live outside
++ * the config, exactly as on desktop, so export stays small and never embeds
++ * image bytes. Every read is defensive: a missing section, a missing key or
++ * a wrong-typed value falls back to the registered default.
++ */
++final class LumoNtpConfig {
++    static final String[] WIDGET_IDS = {
++        "clock", "calendar", "bookmarks", "recently_closed", "downloads", "memo", "todo",
++        "open_tabs", "lumo_info"
++    };
++    static final String[] WIDGET_LABELS = {
++        "時計", "カレンダー", "ブックマーク", "最近閉じたタブ", "ダウンロード状況", "メモ", "ToDo",
++        "開いているタブ", "Lumo 情報"
++    };
++
++    static final String DEFAULT_JSON =
++            "{\"version\":1,\"background\":{\"mode\":\"solid\",\"color\":\"#ffffff\",\"color2\":\"#00bcd4\",\"gradientAngle\":135,\"pattern\":\"none\",\"imageFit\":\"cover\",\"imagePosition\":\"center\",\"imageRepeat\":false,\"darkness\":0,\"blur\":0,\"saturation\":100,\"overlayColor\":\"#000000\",\"overlayOpacity\":0},\"clock\":{\"enabled\":true,\"format24h\":true,\"showSeconds\":false,\"size\":64,\"weight\":300,\"showDate\":true,\"dateFormat\":\"weekday-month-day\",\"align\":\"center\",\"color\":\"#202124\",\"opacity\":100},\"greeting\":{\"enabled\":true,\"useTimeOfDay\":true,\"name\":\"\",\"morning\":\"おはようございます\",\"afternoon\":\"こんにちは\",\"evening\":\"こんばんは\"},\"search\":{\"enabled\":true,\"engine\":\"default\",\"width\":560,\"height\":48,\"radius\":24,\"bgOpacity\":90,\"blur\":0,\"placeholder\":\"検索、または URL を入力\",\"align\":\"center\"},\"shortcuts\":{\"columns\":5,\"rows\":2,\"tileSize\":96,\"gap\":16,\"radius\":16,\"bgColor\":\"#ffffff\",\"bgOpacity\":70,\"showLabel\":true,\"labelColor\":\"#202124\",\"labelSize\":12,\"faviconSize\":32,\"openInNewTab\":false,\"items\":[{\"title\":\"YouTube\",\"url\":\"https://www.youtube.com/\"},{\"title\":\"GitHub\",\"url\":\"https://github.com/\"}]},\"widgets\":[{\"id\":\"clock\",\"enabled\":false,\"order\":0,\"width\":320},{\"id\":\"calendar\",\"enabled\":true,\"order\":1,\"width\":320},{\"id\":\"bookmarks\",\"enabled\":false,\"order\":2,\"width\":320},{\"id\":\"recently_closed\",\"enabled\":false,\"order\":3,\"width\":320},{\"id\":\"downloads\",\"enabled\":false,\"order\":4,\"width\":320},{\"id\":\"memo\",\"enabled\":true,\"order\":5,\"width\":320},{\"id\":\"todo\",\"enabled\":true,\"order\":6,\"width\":320},{\"id\":\"open_tabs\",\"enabled\":false,\"order\":7,\"width\":320},{\"id\":\"lumo_info\",\"enabled\":true,\"order\":8,\"width\":320}],\"layout\":{\"verticalAlign\":\"center\",\"maxWidth\":960,\"gap\":24,\"density\":\"standard\",\"fontScale\":100},\"theme\":{\"mode\":\"system\",\"accent\":\"#00acc1\"}}";
++
++    static final String PRESET_MINIMAL_JSON =
++            "{\"version\":1,\"background\":{\"mode\":\"solid\",\"color\":\"#f8f9fa\",\"color2\":\"#00bcd4\",\"gradientAngle\":135,\"pattern\":\"none\",\"imageFit\":\"cover\",\"imagePosition\":\"center\",\"imageRepeat\":false,\"darkness\":0,\"blur\":0,\"saturation\":100,\"overlayColor\":\"#000000\",\"overlayOpacity\":0},\"clock\":{\"enabled\":false,\"format24h\":true,\"showSeconds\":false,\"size\":48,\"weight\":300,\"showDate\":false,\"dateFormat\":\"month-day\",\"align\":\"center\",\"color\":\"#202124\",\"opacity\":100},\"greeting\":{\"enabled\":false,\"useTimeOfDay\":true,\"name\":\"\",\"morning\":\"おはようございます\",\"afternoon\":\"こんにちは\",\"evening\":\"こんばんは\"},\"search\":{\"enabled\":true,\"engine\":\"default\",\"width\":560,\"height\":48,\"radius\":24,\"bgOpacity\":90,\"blur\":0,\"placeholder\":\"検索、または URL を入力\",\"align\":\"center\"},\"shortcuts\":{\"columns\":5,\"rows\":2,\"tileSize\":96,\"gap\":16,\"radius\":16,\"bgColor\":\"#ffffff\",\"bgOpacity\":70,\"showLabel\":true,\"labelColor\":\"#202124\",\"labelSize\":12,\"faviconSize\":32,\"openInNewTab\":false,\"items\":[{\"title\":\"YouTube\",\"url\":\"https://www.youtube.com/\"},{\"title\":\"GitHub\",\"url\":\"https://github.com/\"}]},\"widgets\":[{\"id\":\"clock\",\"enabled\":false,\"order\":0,\"width\":320},{\"id\":\"calendar\",\"enabled\":false,\"order\":1,\"width\":320},{\"id\":\"bookmarks\",\"enabled\":false,\"order\":2,\"width\":320},{\"id\":\"recently_closed\",\"enabled\":false,\"order\":3,\"width\":320},{\"id\":\"downloads\",\"enabled\":false,\"order\":4,\"width\":320},{\"id\":\"memo\",\"enabled\":false,\"order\":5,\"width\":320},{\"id\":\"todo\",\"enabled\":false,\"order\":6,\"width\":320},{\"id\":\"open_tabs\",\"enabled\":false,\"order\":7,\"width\":320},{\"id\":\"lumo_info\",\"enabled\":false,\"order\":8,\"width\":320}],\"layout\":{\"verticalAlign\":\"center\",\"maxWidth\":960,\"gap\":24,\"density\":\"standard\",\"fontScale\":100},\"theme\":{\"mode\":\"system\",\"accent\":\"#00acc1\"}}";
++
++    static final String PRESET_FOCUS_JSON =
++            "{\"version\":1,\"background\":{\"mode\":\"gradient\",\"color\":\"#102a43\",\"color2\":\"#243b53\",\"gradientAngle\":160,\"pattern\":\"none\",\"imageFit\":\"cover\",\"imagePosition\":\"center\",\"imageRepeat\":false,\"darkness\":0,\"blur\":0,\"saturation\":100,\"overlayColor\":\"#000000\",\"overlayOpacity\":0},\"clock\":{\"enabled\":true,\"format24h\":true,\"showSeconds\":false,\"size\":64,\"weight\":300,\"showDate\":true,\"dateFormat\":\"weekday-month-day\",\"align\":\"center\",\"color\":\"#202124\",\"opacity\":100},\"greeting\":{\"enabled\":true,\"useTimeOfDay\":true,\"name\":\"\",\"morning\":\"おはようございます\",\"afternoon\":\"こんにちは\",\"evening\":\"こんばんは\"},\"search\":{\"enabled\":true,\"engine\":\"default\",\"width\":560,\"height\":48,\"radius\":24,\"bgOpacity\":90,\"blur\":0,\"placeholder\":\"検索、または URL を入力\",\"align\":\"center\"},\"shortcuts\":{\"columns\":5,\"rows\":2,\"tileSize\":96,\"gap\":16,\"radius\":16,\"bgColor\":\"#ffffff\",\"bgOpacity\":70,\"showLabel\":true,\"labelColor\":\"#202124\",\"labelSize\":12,\"faviconSize\":32,\"openInNewTab\":false,\"items\":[{\"title\":\"YouTube\",\"url\":\"https://www.youtube.com/\"},{\"title\":\"GitHub\",\"url\":\"https://github.com/\"}]},\"widgets\":[{\"id\":\"clock\",\"enabled\":false,\"order\":0,\"width\":320},{\"id\":\"calendar\",\"enabled\":true,\"order\":1,\"width\":320},{\"id\":\"bookmarks\",\"enabled\":false,\"order\":2,\"width\":320},{\"id\":\"recently_closed\",\"enabled\":false,\"order\":3,\"width\":320},{\"id\":\"downloads\",\"enabled\":false,\"order\":4,\"width\":320},{\"id\":\"memo\",\"enabled\":true,\"order\":5,\"width\":320},{\"id\":\"todo\",\"enabled\":true,\"order\":6,\"width\":320},{\"id\":\"open_tabs\",\"enabled\":false,\"order\":7,\"width\":320},{\"id\":\"lumo_info\",\"enabled\":true,\"order\":8,\"width\":320}],\"layout\":{\"verticalAlign\":\"center\",\"maxWidth\":720,\"gap\":32,\"density\":\"relaxed\",\"fontScale\":110},\"theme\":{\"mode\":\"dark\",\"accent\":\"#00acc1\"}}";
++
++    static final String PRESET_COLORFUL_JSON =
++            "{\"version\":1,\"background\":{\"mode\":\"pattern\",\"color\":\"#e3f2fd\",\"color2\":\"#00bcd4\",\"gradientAngle\":135,\"pattern\":\"dots\",\"imageFit\":\"cover\",\"imagePosition\":\"center\",\"imageRepeat\":false,\"darkness\":0,\"blur\":0,\"saturation\":110,\"overlayColor\":\"#ffffff\",\"overlayOpacity\":10},\"clock\":{\"enabled\":true,\"format24h\":true,\"showSeconds\":false,\"size\":64,\"weight\":300,\"showDate\":true,\"dateFormat\":\"weekday-month-day\",\"align\":\"center\",\"color\":\"#202124\",\"opacity\":100},\"greeting\":{\"enabled\":true,\"useTimeOfDay\":true,\"name\":\"\",\"morning\":\"おはようございます\",\"afternoon\":\"こんにちは\",\"evening\":\"こんばんは\"},\"search\":{\"enabled\":true,\"engine\":\"default\",\"width\":560,\"height\":48,\"radius\":24,\"bgOpacity\":90,\"blur\":0,\"placeholder\":\"検索、または URL を入力\",\"align\":\"center\"},\"shortcuts\":{\"columns\":5,\"rows\":2,\"tileSize\":96,\"gap\":16,\"radius\":16,\"bgColor\":\"#ffffff\",\"bgOpacity\":70,\"showLabel\":true,\"labelColor\":\"#202124\",\"labelSize\":12,\"faviconSize\":32,\"openInNewTab\":false,\"items\":[{\"title\":\"YouTube\",\"url\":\"https://www.youtube.com/\"},{\"title\":\"GitHub\",\"url\":\"https://github.com/\"}]},\"widgets\":[{\"id\":\"clock\",\"enabled\":false,\"order\":0,\"width\":320},{\"id\":\"calendar\",\"enabled\":true,\"order\":1,\"width\":320},{\"id\":\"bookmarks\",\"enabled\":false,\"order\":2,\"width\":320},{\"id\":\"recently_closed\",\"enabled\":false,\"order\":3,\"width\":320},{\"id\":\"downloads\",\"enabled\":false,\"order\":4,\"width\":320},{\"id\":\"memo\",\"enabled\":true,\"order\":5,\"width\":320},{\"id\":\"todo\",\"enabled\":true,\"order\":6,\"width\":320},{\"id\":\"open_tabs\",\"enabled\":false,\"order\":7,\"width\":320},{\"id\":\"lumo_info\",\"enabled\":true,\"order\":8,\"width\":320}],\"layout\":{\"verticalAlign\":\"center\",\"maxWidth\":960,\"gap\":24,\"density\":\"standard\",\"fontScale\":100},\"theme\":{\"mode\":\"light\",\"accent\":\"#fb8c00\"}}";
++
++
++    private LumoNtpConfig() {}
++
++    static JSONObject load() {
++        String raw =
++                ChromeSharedPreferences.getInstance()
++                        .readString(ChromePreferenceKeys.LUMO_NTP_CONFIG, "");
++        JSONObject parsed = parseOrNull(raw);
++        return parsed != null ? parsed : parseOrNull(DEFAULT_JSON);
++    }
++
++    static void save(JSONObject config) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_NTP_CONFIG, config.toString());
++    }
++
++    static void reset() {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_NTP_CONFIG, DEFAULT_JSON);
++    }
++
++    static boolean isEnabled() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_NTP_ENABLED, true);
++    }
++
++    static void setEnabled(boolean enabled) {
++        ChromeSharedPreferences.getInstance()
++                .writeBoolean(ChromePreferenceKeys.LUMO_NTP_ENABLED, enabled);
++    }
++
++    static JSONObject preset(String name) {
++        String json =
++                switch (name) {
++                    case "minimal" -> PRESET_MINIMAL_JSON;
++                    case "focus" -> PRESET_FOCUS_JSON;
++                    case "colorful" -> PRESET_COLORFUL_JSON;
++                    default -> DEFAULT_JSON;
++                };
++        return parseOrNull(json);
++    }
++
++    static JSONObject parseOrNull(String raw) {
++        if (raw == null || raw.isEmpty()) return null;
++        try {
++            JSONObject obj = new JSONObject(raw);
++            // Accept only objects that carry at least one known section, so a
++            // pasted unrelated JSON cannot wipe the page into defaults-only
++            // rendering without the user noticing at import time.
++            String[] sections = {
++                "background", "clock", "greeting", "search", "shortcuts", "widgets", "layout",
++                "theme"
++            };
++            for (String section : sections) {
++                if (obj.has(section)) return obj;
++            }
++            return null;
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++
++    static JSONObject section(JSONObject config, String name) {
++        JSONObject section = config.optJSONObject(name);
++        if (section != null) return section;
++        JSONObject fallback = parseOrNull(DEFAULT_JSON).optJSONObject(name);
++        return fallback != null ? fallback : new JSONObject();
++    }
++
++    static JSONObject mutableSection(JSONObject config, String name) {
++        JSONObject section = config.optJSONObject(name);
++        if (section == null) {
++            section = section(config, name);
++            try {
++                config.put(name, section);
++            } catch (JSONException ignored) {
++            }
++        }
++        return section;
++    }
++
++    static String str(JSONObject obj, String key, String fallback) {
++        String value = obj.optString(key, fallback);
++        return value == null ? fallback : value;
++    }
++
++    static int num(JSONObject obj, String key, int fallback) {
++        return obj.optInt(key, fallback);
++    }
++
++    static boolean bool(JSONObject obj, String key, boolean fallback) {
++        return obj.optBoolean(key, fallback);
++    }
++
++    static void put(JSONObject obj, String key, Object value) {
++        try {
++            obj.put(key, value);
++        } catch (JSONException ignored) {
++        }
++    }
++
++    static JSONArray widgets(JSONObject config) {
++        JSONArray widgets = config.optJSONArray("widgets");
++        if (widgets != null && widgets.length() > 0) return widgets;
++        return parseOrNull(DEFAULT_JSON).optJSONArray("widgets");
++    }
++
++    static String loadMemo() {
++        return ChromeSharedPreferences.getInstance()
++                .readString(ChromePreferenceKeys.LUMO_NTP_MEMO, "");
++    }
++
++    static void saveMemo(String memo) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_NTP_MEMO, memo);
++    }
++
++    static JSONArray loadTodos() {
++        String raw =
++                ChromeSharedPreferences.getInstance()
++                        .readString(ChromePreferenceKeys.LUMO_NTP_TODOS, "[]");
++        try {
++            return new JSONArray(raw);
++        } catch (JSONException e) {
++            return new JSONArray();
++        }
++    }
++
++    static void saveTodos(JSONArray todos) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_NTP_TODOS, todos.toString());
++    }
++
++    /** Local background image as a data URL, same storage shape as desktop. */
++    static String loadBackgroundImage() {
++        return ChromeSharedPreferences.getInstance()
++                .readString(ChromePreferenceKeys.LUMO_NTP_BACKGROUND_IMAGE, "");
++    }
++
++    static void saveBackgroundImage(String dataUrl) {
++        ChromeSharedPreferences.getInstance()
++                .writeString(ChromePreferenceKeys.LUMO_NTP_BACKGROUND_IMAGE, dataUrl);
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpView.java b/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpView.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpView.java
+@@ -0,0 +1,1921 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.ntp;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.app.Dialog;
++import android.app.DownloadManager;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.res.ColorStateList;
++import android.content.res.Configuration;
++import android.database.Cursor;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.ColorMatrix;
++import android.graphics.ColorMatrixColorFilter;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.graphics.Shader;
++import android.graphics.Typeface;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.util.Base64;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.Window;
++import android.view.inputmethod.EditorInfo;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.GridLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.Spinner;
++import android.widget.Switch;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.URLEncoder;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Calendar;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Android rendering of the Lumo new-tab customization (desktop patches
++ * 0050-0052, ported in full). The standard Android NTP is a native view, not
++ * a WebUI page, so the customized page is a native overlay in Chrome's own
++ * visual language: flat surfaces, pill search box, round shortcut tiles and
++ * a bottom-right customize button, with the customize panel as a dialog
++ * whose every edit previews instantly behind it.
++ *
++ * <p>All nine widgets are connected to real data: clock and calendar from
++ * the device clock, bookmarks from the bookmark model, recently closed from
++ * the tab model's restore service, downloads from the system download
++ * manager, memo and ToDo from their own prefs, open tabs from the tab model
++ * and Lumo info from the installed package. Nothing is a placeholder.
++ */
++public final class LumoNtpView extends FrameLayout {
++    /** Request code for the background-image picker, routed by the activity. */
++    static final int IMAGE_PICK_REQUEST_CODE = 0x4C4E;
++
++    private static LumoNtpView sPendingImageTarget;
++
++    interface Host {
++        void openUrl(String url, boolean newTab);
++
++        /** Title/url pairs from the real bookmark model. */
++        List<String[]> bookmarks();
++
++        /** Title/url pairs for the currently open tabs, in model order. */
++        List<String[]> openTabs();
++
++        void selectTab(int index);
++
++        /** Human-readable state of the most recent tab closure, or empty. */
++        String recentlyClosedInfo();
++
++        void restoreRecentlyClosed();
++    }
++
++    private final Activity mActivity;
++    private final Host mHost;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final View mBackgroundView;
++    private final View mOverlayView;
++    private final ScrollView mScrollView;
++    private final LinearLayout mContent;
++    private final Button mCustomizeButton;
++    private final List<TextView> mClockTexts = new ArrayList<>();
++    private final List<TextView> mDateTexts = new ArrayList<>();
++    private JSONObject mConfig;
++    private boolean mDark;
++    private int mAccent;
++    private int mTextColor;
++    private int mSubTextColor;
++    private int mCardColor;
++    private float mFontScale = 1f;
++    private boolean mDestroyed;
++    private EditText mMemoInput;
++
++    private final Runnable mTick =
++            new Runnable() {
++                @Override
++                public void run() {
++                    if (mDestroyed) return;
++                    updateClockTexts();
++                    mHandler.postDelayed(this, 1000);
++                }
++            };
++
++    LumoNtpView(Activity activity, Host host) {
++        super(activity);
++        mActivity = activity;
++        mHost = host;
++        mConfig = LumoNtpConfig.load();
++
++        mBackgroundView = new View(activity);
++        addView(mBackgroundView, new LayoutParams(-1, -1));
++        mOverlayView = new View(activity);
++        addView(mOverlayView, new LayoutParams(-1, -1));
++
++        mScrollView = new ScrollView(activity);
++        mScrollView.setFillViewport(true);
++        mContent = new LinearLayout(activity);
++        mContent.setOrientation(LinearLayout.VERTICAL);
++        mScrollView.addView(
++                mContent,
++                new ScrollView.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT));
++        addView(mScrollView, new LayoutParams(-1, -1));
++
++        mCustomizeButton = new Button(activity);
++        mCustomizeButton.setText("カスタマイズ");
++        mCustomizeButton.setAllCaps(false);
++        LayoutParams buttonParams = new LayoutParams(-2, -2);
++        buttonParams.gravity = Gravity.BOTTOM | Gravity.END;
++        int margin = dp(16);
++        buttonParams.setMargins(margin, margin, margin, margin);
++        addView(mCustomizeButton, buttonParams);
++        mCustomizeButton.setOnClickListener(v -> showCustomizePanel());
++
++        render();
++        mHandler.post(mTick);
++    }
++
++    void destroy() {
++        if (mMemoInput != null) LumoNtpConfig.saveMemo(mMemoInput.getText().toString());
++        mDestroyed = true;
++        mHandler.removeCallbacks(mTick);
++        if (sPendingImageTarget == this) sPendingImageTarget = null;
++    }
++
++    /** Re-reads the stored config (panel edits from another tab, resume). */
++    void refresh() {
++        if (mMemoInput != null) LumoNtpConfig.saveMemo(mMemoInput.getText().toString());
++        JSONObject latest = LumoNtpConfig.load();
++        if (!latest.toString().equals(mConfig.toString())) {
++            mConfig = latest;
++            render();
++        } else {
++            render();
++        }
++    }
++
++    private int dp(float value) {
++        return Math.round(value * getResources().getDisplayMetrics().density);
++    }
++
++    private int sp(float value) {
++        return Math.round(
++                TypedValue.applyDimension(
++                        TypedValue.COMPLEX_UNIT_SP, value * mFontScale,
++                        getResources().getDisplayMetrics()));
++    }
++
++    private static int parseColor(String hex, int fallback) {
++        try {
++            return Color.parseColor(hex);
++        } catch (Exception e) {
++            return fallback;
++        }
++    }
++
++    private static float luminance(int color) {
++        return (0.299f * Color.red(color) + 0.587f * Color.green(color)
++                        + 0.114f * Color.blue(color))
++                / 255f;
++    }
++
++    private static int withAlpha(int color, int opacityPercent) {
++        int alpha = Math.round(255f * Math.max(0, Math.min(100, opacityPercent)) / 100f);
++        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
++    }
++
++    private GradientDrawable rounded(int color, float radiusDp) {
++        GradientDrawable drawable = new GradientDrawable();
++        drawable.setColor(color);
++        drawable.setCornerRadius(dp(radiusDp));
++        return drawable;
++    }
++
++    // ------------------------------------------------------------------
++    // Rendering
++    // ------------------------------------------------------------------
++
++    private void render() {
++        JSONObject theme = LumoNtpConfig.section(mConfig, "theme");
++        String themeMode = LumoNtpConfig.str(theme, "mode", "system");
++        boolean systemDark =
++                (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
++                        == Configuration.UI_MODE_NIGHT_YES;
++        mDark = "dark".equals(themeMode) || ("system".equals(themeMode) && systemDark);
++        mAccent = parseColor(LumoNtpConfig.str(theme, "accent", "#00acc1"), 0xFF00ACC1);
++        mTextColor = mDark ? 0xFFE8EAED : 0xFF202124;
++        mSubTextColor = mDark ? 0xFFBDC1C6 : 0xFF5F6368;
++        mCardColor = mDark ? 0xE62A2C2E : 0xE6FFFFFF;
++
++        JSONObject layout = LumoNtpConfig.section(mConfig, "layout");
++        mFontScale = LumoNtpConfig.num(layout, "fontScale", 100) / 100f;
++        int gap = dp(LumoNtpConfig.num(layout, "gap", 24));
++        int maxWidth = dp(LumoNtpConfig.num(layout, "maxWidth", 960));
++        String density = LumoNtpConfig.str(layout, "density", "standard");
++        int sidePadding = dp("compact".equals(density) ? 12 : "relaxed".equals(density) ? 28 : 20);
++
++        applyBackground();
++
++        mContent.removeAllViews();
++        mClockTexts.clear();
++        mDateTexts.clear();
++        mContent.setGravity(Gravity.CENTER_HORIZONTAL);
++        int screenWidth = getResources().getDisplayMetrics().widthPixels;
++        int extra = Math.max(0, (screenWidth - maxWidth) / 2);
++        boolean top = "top".equals(LumoNtpConfig.str(layout, "verticalAlign", "center"));
++        mContent.setPadding(
++                sidePadding + extra, top ? dp(32) : dp(72), sidePadding + extra, dp(96));
++
++        addClockAndGreeting(gap);
++        addSearch(gap);
++        addShortcuts(gap);
++        addWidgets(gap);
++
++        mCustomizeButton.setBackground(rounded(mDark ? 0xFF2A2C2E : 0xFFFFFFFF, 24));
++        mCustomizeButton.setTextColor(mAccent);
++        mCustomizeButton.setElevation(dp(2));
++        boolean enabled = LumoNtpConfig.isEnabled();
++        mBackgroundView.setVisibility(enabled ? VISIBLE : GONE);
++        mOverlayView.setVisibility(enabled ? VISIBLE : GONE);
++        mScrollView.setVisibility(enabled ? VISIBLE : GONE);
++        // The customize button stays as the way back in when disabled; the
++        // overlay itself is not clickable, so the standard NTP underneath
++        // keeps receiving touches everywhere else.
++        setVisibility(VISIBLE);
++    }
++
++    private void applyBackground() {
++        JSONObject bg = LumoNtpConfig.section(mConfig, "background");
++        String mode = LumoNtpConfig.str(bg, "mode", "solid");
++        int color = parseColor(LumoNtpConfig.str(bg, "color", "#ffffff"), Color.WHITE);
++        int color2 = parseColor(LumoNtpConfig.str(bg, "color2", "#00bcd4"), 0xFF00BCD4);
++        Bitmap image = null;
++        if ("image".equals(mode)) {
++            image = decodeDataUrl(LumoNtpConfig.loadBackgroundImage());
++        }
++        final Bitmap bgImage = image;
++        final String pattern = LumoNtpConfig.str(bg, "pattern", "none");
++        final int angle = LumoNtpConfig.num(bg, "gradientAngle", 135);
++        final String fit = LumoNtpConfig.str(bg, "imageFit", "cover");
++        final String position = LumoNtpConfig.str(bg, "imagePosition", "center");
++        final boolean repeat = LumoNtpConfig.bool(bg, "imageRepeat", false);
++        final int darkness = LumoNtpConfig.num(bg, "darkness", 0);
++        final int saturation = LumoNtpConfig.num(bg, "saturation", 100);
++
++        mBackgroundView.setBackground(
++                new Drawable() {
++                    @Override
++                    public void draw(Canvas canvas) {
++                        int w = getBounds().width();
++                        int h = getBounds().height();
++                        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++                        if (saturation != 100) {
++                            ColorMatrix matrix = new ColorMatrix();
++                            matrix.setSaturation(saturation / 100f);
++                            paint.setColorFilter(new ColorMatrixColorFilter(matrix));
++                        }
++                        paint.setColor(color);
++                        canvas.drawRect(0, 0, w, h, paint);
++                        if ("gradient".equals(mode)) {
++                            double rad = Math.toRadians(angle - 90);
++                            float dx = (float) (Math.cos(rad) * w);
++                            float dy = (float) (Math.sin(rad) * h);
++                            paint.setShader(
++                                    new LinearGradient(
++                                            w / 2f - dx / 2f, h / 2f - dy / 2f,
++                                            w / 2f + dx / 2f, h / 2f + dy / 2f,
++                                            color, color2, Shader.TileMode.CLAMP));
++                            canvas.drawRect(0, 0, w, h, paint);
++                            paint.setShader(null);
++                        } else if ("pattern".equals(mode)) {
++                            paint.setColor(color2);
++                            if ("dots".equals(pattern)) {
++                                float step = dp(22);
++                                for (float y = step / 2; y < h; y += step) {
++                                    for (float x = step / 2; x < w; x += step) {
++                                        canvas.drawCircle(x, y, dp(1.5f), paint);
++                                    }
++                                }
++                            } else if ("grid".equals(pattern)) {
++                                float step = dp(28);
++                                paint.setStrokeWidth(Math.max(1, dp(1)));
++                                for (float x = 0; x <= w; x += step) {
++                                    canvas.drawLine(x, 0, x, h, paint);
++                                }
++                                for (float y = 0; y <= h; y += step) {
++                                    canvas.drawLine(0, y, w, y, paint);
++                                }
++                            } else if ("diagonal".equals(pattern)) {
++                                paint.setStrokeWidth(dp(2));
++                                float step = dp(18);
++                                for (float x = -h; x < w; x += step) {
++                                    canvas.drawLine(x, h, x + h, 0, paint);
++                                }
++                            }
++                        } else if ("image".equals(mode) && bgImage != null) {
++                            float scale =
++                                    "contain".equals(fit)
++                                            ? Math.min(
++                                                    (float) w / bgImage.getWidth(),
++                                                    (float) h / bgImage.getHeight())
++                                            : Math.max(
++                                                    (float) w / bgImage.getWidth(),
++                                                    (float) h / bgImage.getHeight());
++                            float dw = bgImage.getWidth() * scale;
++                            float dh = bgImage.getHeight() * scale;
++                            float left = (w - dw) / 2f;
++                            float top = (h - dh) / 2f;
++                            if ("left".equals(position)) left = 0;
++                            if ("right".equals(position)) left = w - dw;
++                            if ("top".equals(position)) top = 0;
++                            if ("bottom".equals(position)) top = h - dh;
++                            if (repeat) {
++                                for (float y = top - dh; y < h; y += dh) {
++                                    for (float x = left - dw; x < w; x += dw) {
++                                        canvas.drawBitmap(
++                                                bgImage, null,
++                                                new RectF(x, y, x + dw, y + dh), paint);
++                                    }
++                                }
++                            } else {
++                                canvas.drawBitmap(
++                                        bgImage, null,
++                                        new RectF(left, top, left + dw, top + dh), paint);
++                            }
++                        }
++                        if (darkness > 0) {
++                            paint.setColorFilter(null);
++                            paint.setColor(withAlpha(Color.BLACK, darkness));
++                            canvas.drawRect(0, 0, w, h, paint);
++                        }
++                    }
++
++                    @Override
++                    public void setAlpha(int alpha) {}
++
++                    @Override
++                    public void setColorFilter(android.graphics.ColorFilter colorFilter) {}
++
++                    @Override
++                    public int getOpacity() {
++                        return android.graphics.PixelFormat.OPAQUE;
++                    }
++                });
++
++        int blur = LumoNtpConfig.num(bg, "blur", 0);
++        if (Build.VERSION.SDK_INT >= 31 && blur > 0) {
++            mBackgroundView.setRenderEffect(
++                    android.graphics.RenderEffect.createBlurEffect(
++                            dp(blur), dp(blur), Shader.TileMode.CLAMP));
++        } else if (Build.VERSION.SDK_INT >= 31) {
++            mBackgroundView.setRenderEffect(null);
++        }
++
++        int overlayColor =
++                parseColor(LumoNtpConfig.str(bg, "overlayColor", "#000000"), Color.BLACK);
++        int overlayOpacity = LumoNtpConfig.num(bg, "overlayOpacity", 0);
++        mOverlayView.setBackgroundColor(withAlpha(overlayColor, overlayOpacity));
++    }
++
++    private static Bitmap decodeDataUrl(String dataUrl) {
++        if (dataUrl == null || dataUrl.isEmpty()) return null;
++        int comma = dataUrl.indexOf(',');
++        if (comma < 0) return null;
++        try {
++            byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
++            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private TextView text(String value, float sizeSp, int color, boolean bold) {
++        TextView view = new TextView(mActivity);
++        view.setText(value);
++        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(sizeSp));
++        view.setTextColor(color);
++        if (bold) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        return view;
++    }
++
++    private LinearLayout.LayoutParams blockParams(int bottomMargin) {
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT);
++        params.bottomMargin = bottomMargin;
++        return params;
++    }
++
++    private void addClockAndGreeting(int gap) {
++        JSONObject clock = LumoNtpConfig.section(mConfig, "clock");
++        if (LumoNtpConfig.bool(clock, "enabled", true)) {
++            TextView clockText = new TextView(mActivity);
++            int size = LumoNtpConfig.num(clock, "size", 64);
++            clockText.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(size * 0.75f));
++            int weight = LumoNtpConfig.num(clock, "weight", 300);
++            clockText.setTypeface(
++                    Typeface.create(
++                            weight <= 100
++                                    ? "sans-serif-thin"
++                                    : weight <= 300
++                                            ? "sans-serif-light"
++                                            : weight >= 700
++                                                    ? "sans-serif"
++                                                    : "sans-serif-medium",
++                            weight >= 700 ? Typeface.BOLD : Typeface.NORMAL));
++            int clockColor =
++                    parseColor(LumoNtpConfig.str(clock, "color", "#202124"), mTextColor);
++            // Keep the desktop default readable on a dark Android theme.
++            if (mDark && luminance(clockColor) < 0.25f) clockColor = mTextColor;
++            if (!mDark && luminance(clockColor) > 0.9f) clockColor = mTextColor;
++            clockText.setTextColor(
++                    withAlpha(clockColor, LumoNtpConfig.num(clock, "opacity", 100)));
++            clockText.setGravity(gravityOf(LumoNtpConfig.str(clock, "align", "center")));
++            mContent.addView(clockText, blockParams(dp(2)));
++            mClockTexts.add(clockText);
++
++            if (LumoNtpConfig.bool(clock, "showDate", true)) {
++                TextView dateText = text("", 15, mSubTextColor, false);
++                dateText.setGravity(gravityOf(LumoNtpConfig.str(clock, "align", "center")));
++                mContent.addView(dateText, blockParams(gap / 2));
++                mDateTexts.add(dateText);
++            }
++        }
++
++        JSONObject greeting = LumoNtpConfig.section(mConfig, "greeting");
++        if (LumoNtpConfig.bool(greeting, "enabled", true)) {
++            TextView greetingText = text(greetingText(greeting), 20, mTextColor, false);
++            greetingText.setGravity(Gravity.CENTER);
++            mContent.addView(greetingText, blockParams(gap));
++        }
++        updateClockTexts();
++    }
++
++    private static int gravityOf(String align) {
++        if ("left".equals(align)) return Gravity.START;
++        if ("right".equals(align)) return Gravity.END;
++        return Gravity.CENTER;
++    }
++
++    private String greetingText(JSONObject greeting) {
++        String base;
++        if (!LumoNtpConfig.bool(greeting, "useTimeOfDay", true)) {
++            base = LumoNtpConfig.str(greeting, "afternoon", "こんにちは");
++        } else {
++            int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
++            base =
++                    hour < 11
++                            ? LumoNtpConfig.str(greeting, "morning", "おはようございます")
++                            : hour < 18
++                                    ? LumoNtpConfig.str(greeting, "afternoon", "こんにちは")
++                                    : LumoNtpConfig.str(greeting, "evening", "こんばんは");
++        }
++        String name = LumoNtpConfig.str(greeting, "name", "").trim();
++        return name.isEmpty() ? base : base + "、" + name + "さん";
++    }
++
++    private void updateClockTexts() {
++        JSONObject clock = LumoNtpConfig.section(mConfig, "clock");
++        Calendar now = Calendar.getInstance();
++        int hour = now.get(Calendar.HOUR_OF_DAY);
++        String suffix = "";
++        if (!LumoNtpConfig.bool(clock, "format24h", true)) {
++            suffix = hour < 12 ? " AM" : " PM";
++            hour = hour % 12;
++            if (hour == 0) hour = 12;
++        }
++        String value =
++                String.format(
++                        Locale.JAPAN, "%02d:%02d", hour, now.get(Calendar.MINUTE));
++        if (LumoNtpConfig.bool(clock, "showSeconds", false)) {
++            value += String.format(Locale.JAPAN, ":%02d", now.get(Calendar.SECOND));
++        }
++        value += suffix;
++        for (TextView view : mClockTexts) view.setText(value);
++
++        String format = LumoNtpConfig.str(clock, "dateFormat", "weekday-month-day");
++        String weekday =
++                new SimpleDateFormat("EEEE", Locale.JAPAN).format(now.getTime());
++        String monthDay =
++                (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日";
++        String date =
++                "full".equals(format)
++                        ? now.get(Calendar.YEAR) + "年" + monthDay + " " + weekday
++                        : "month-day".equals(format) ? monthDay : weekday + " " + monthDay;
++        for (TextView view : mDateTexts) view.setText(date);
++    }
++
++    private void addSearch(int gap) {
++        JSONObject search = LumoNtpConfig.section(mConfig, "search");
++        if (!LumoNtpConfig.bool(search, "enabled", true)) return;
++        EditText input = new EditText(mActivity);
++        input.setHint(LumoNtpConfig.str(search, "placeholder", "検索、または URL を入力"));
++        input.setSingleLine(true);
++        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        input.setTextColor(mTextColor);
++        input.setHintTextColor(mSubTextColor);
++        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(16));
++        int height = dp(LumoNtpConfig.num(search, "height", 48));
++        input.setPadding(dp(20), 0, dp(20), 0);
++        int bgOpacity = LumoNtpConfig.num(search, "bgOpacity", 90);
++        // Android has no backdrop blur for a single view without blurring
++        // its text, so the desktop blur value deepens translucency instead.
++        int searchBlur = LumoNtpConfig.num(search, "blur", 0);
++        if (searchBlur > 0) bgOpacity = Math.max(30, bgOpacity - searchBlur);
++        input.setBackground(
++                rounded(
++                        withAlpha(mDark ? 0xFF2A2C2E : Color.WHITE, bgOpacity),
++                        LumoNtpConfig.num(search, "radius", 24)));
++        input.setElevation(dp(1));
++        int widthDp = LumoNtpConfig.num(search, "width", 560);
++        int screenDp =
++                Math.round(
++                        getResources().getDisplayMetrics().widthPixels
++                                / getResources().getDisplayMetrics().density);
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(dp(Math.min(widthDp, screenDp - 40)), height);
++        String align = LumoNtpConfig.str(search, "align", "center");
++        params.gravity = gravityOf(align);
++        params.bottomMargin = gap;
++        input.setOnEditorActionListener(
++                (v, actionId, event) -> {
++                    String query = input.getText().toString().trim();
++                    if (!query.isEmpty()) submitSearch(query);
++                    return true;
++                });
++        mContent.addView(input, params);
++    }
++
++    private void submitSearch(String query) {
++        if (looksLikeUrl(query)) {
++            String url =
++                    query.contains("://") || query.startsWith("about:")
++                            ? query
++                            : "https://" + query;
++            mHost.openUrl(url, false);
++            return;
++        }
++        JSONObject search = LumoNtpConfig.section(mConfig, "search");
++        String engine = LumoNtpConfig.str(search, "engine", "default");
++        String base =
++                switch (engine) {
++                    case "bing" -> "https://www.bing.com/search?q=";
++                    case "duckduckgo" -> "https://duckduckgo.com/?q=";
++                    case "yahoo_jp" -> "https://search.yahoo.co.jp/search?p=";
++                    case "brave" -> "https://search.brave.com/search?q=";
++                    // "default" and "google": the desktop renderer also
++                    // resolves the default engine to Google search.
++                    default -> "https://www.google.com/search?q=";
++                };
++        try {
++            mHost.openUrl(base + URLEncoder.encode(query, "UTF-8"), false);
++        } catch (java.io.UnsupportedEncodingException e) {
++            mHost.openUrl(base + query, false);
++        }
++    }
++
++    private static boolean looksLikeUrl(String query) {
++        if (query.contains(" ") || query.contains("　")) return false;
++        return query.contains("://")
++                || query.startsWith("about:")
++                || query.matches("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(/.*)?$");
++    }
++
++    private void addShortcuts(int gap) {
++        JSONObject shortcuts = LumoNtpConfig.section(mConfig, "shortcuts");
++        JSONArray items = shortcuts.optJSONArray("items");
++        if (items == null || items.length() == 0) return;
++        int columns = Math.max(2, Math.min(10, LumoNtpConfig.num(shortcuts, "columns", 5)));
++        int rows = Math.max(1, LumoNtpConfig.num(shortcuts, "rows", 2));
++        int tileSize = LumoNtpConfig.num(shortcuts, "tileSize", 96);
++        int screenDp =
++                Math.round(
++                        getResources().getDisplayMetrics().widthPixels
++                                / getResources().getDisplayMetrics().density);
++        int fitColumns = Math.max(2, (screenDp - 40) / Math.max(48, tileSize));
++        int shownColumns = Math.min(columns, fitColumns);
++        GridLayout grid = new GridLayout(mActivity);
++        grid.setColumnCount(shownColumns);
++        grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
++        int max = columns * rows;
++        for (int i = 0; i < Math.min(items.length(), max); i++) {
++            JSONObject item = items.optJSONObject(i);
++            if (item == null) continue;
++            grid.addView(shortcutTile(shortcuts, item, i, tileSize));
++        }
++        LinearLayout.LayoutParams params =
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT);
++        params.gravity = Gravity.CENTER_HORIZONTAL;
++        params.bottomMargin = gap;
++        mContent.addView(grid, params);
++    }
++
++    private View shortcutTile(JSONObject shortcuts, JSONObject item, int index, int tileSize) {
++        String title = LumoNtpConfig.str(item, "title", "");
++        String url = LumoNtpConfig.str(item, "url", "");
++        LinearLayout tile = new LinearLayout(mActivity);
++        tile.setOrientation(LinearLayout.VERTICAL);
++        tile.setGravity(Gravity.CENTER);
++        int gapPx = dp(LumoNtpConfig.num(shortcuts, "gap", 16)) / 2;
++        GridLayout.LayoutParams params =
++                new GridLayout.LayoutParams();
++        params.width = dp(tileSize);
++        params.height = dp(tileSize);
++        params.setMargins(gapPx, gapPx, gapPx, gapPx);
++        tile.setLayoutParams(params);
++        tile.setBackground(
++                rounded(
++                        withAlpha(
++                                parseColor(
++                                        LumoNtpConfig.str(shortcuts, "bgColor", "#ffffff"),
++                                        Color.WHITE),
++                                LumoNtpConfig.num(shortcuts, "bgOpacity", 70)),
++                        LumoNtpConfig.num(shortcuts, "radius", 16)));
++        tile.setClickable(true);
++        tile.setFocusable(true);
++
++        int faviconSize = LumoNtpConfig.num(shortcuts, "faviconSize", 32);
++        TextView avatar = new TextView(mActivity);
++        String initial = title.isEmpty() ? "?" : title.substring(0, 1).toUpperCase(Locale.ROOT);
++        avatar.setText(initial);
++        avatar.setGravity(Gravity.CENTER);
++        avatar.setTextColor(Color.WHITE);
++        avatar.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(faviconSize * 0.55f));
++        avatar.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        GradientDrawable circle = new GradientDrawable();
++        circle.setShape(GradientDrawable.OVAL);
++        circle.setColor(avatarColor(url.isEmpty() ? title : url));
++        avatar.setBackground(circle);
++        LinearLayout.LayoutParams avatarParams =
++                new LinearLayout.LayoutParams(dp(faviconSize + 12), dp(faviconSize + 12));
++        tile.addView(avatar, avatarParams);
++
++        if (LumoNtpConfig.bool(shortcuts, "showLabel", true)) {
++            TextView label =
++                    text(
++                            title,
++                            LumoNtpConfig.num(shortcuts, "labelSize", 12),
++                            parseColor(
++                                    LumoNtpConfig.str(shortcuts, "labelColor", "#202124"),
++                                    mTextColor),
++                            false);
++            if (mDark && luminance(label.getCurrentTextColor()) < 0.25f) {
++                label.setTextColor(mTextColor);
++            }
++            label.setGravity(Gravity.CENTER);
++            label.setMaxLines(1);
++            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
++            LinearLayout.LayoutParams labelParams =
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            labelParams.topMargin = dp(6);
++            tile.addView(label, labelParams);
++        }
++        tile.setOnClickListener(
++                v -> {
++                    if (!url.isEmpty()) {
++                        mHost.openUrl(
++                                url, LumoNtpConfig.bool(shortcuts, "openInNewTab", false));
++                    }
++                });
++        tile.setOnLongClickListener(
++                v -> {
++                    showShortcutMenu(index);
++                    return true;
++                });
++        return tile;
++    }
++
++    private int avatarColor(String seed) {
++        int[] palette = {
++            0xFF1A73E8, 0xFF188038, 0xFFE37400, 0xFF9334E6, 0xFFD93025, 0xFF0097A7, 0xFF5F6368
++        };
++        return palette[Math.abs(seed.hashCode()) % palette.length];
++    }
++
++    private void showShortcutMenu(int index) {
++        String[] actions = {"左へ移動", "右へ移動", "編集", "削除"};
++        new AlertDialog.Builder(mActivity)
++                .setTitle("ショートカット")
++                .setItems(
++                        actions,
++                        (dialog, which) -> {
++                            JSONObject shortcuts =
++                                    LumoNtpConfig.mutableSection(mConfig, "shortcuts");
++                            JSONArray items = shortcuts.optJSONArray("items");
++                            if (items == null) return;
++                            try {
++                                if (which == 0 && index > 0) {
++                                    Object moved = items.get(index);
++                                    items.put(index, items.get(index - 1));
++                                    items.put(index - 1, moved);
++                                } else if (which == 1 && index < items.length() - 1) {
++                                    Object moved = items.get(index);
++                                    items.put(index, items.get(index + 1));
++                                    items.put(index + 1, moved);
++                                } else if (which == 2) {
++                                    JSONObject item = items.optJSONObject(index);
++                                    if (item != null) {
++                                        editShortcutDialog(
++                                                LumoNtpConfig.str(item, "title", ""),
++                                                LumoNtpConfig.str(item, "url", ""),
++                                                (title, url) -> {
++                                                    LumoNtpConfig.put(item, "title", title);
++                                                    LumoNtpConfig.put(item, "url", url);
++                                                    saveAndRender();
++                                                });
++                                        return;
++                                    }
++                                } else if (which == 3) {
++                                    items.remove(index);
++                                } else {
++                                    return;
++                                }
++                            } catch (Exception ignored) {
++                                return;
++                            }
++                            saveAndRender();
++                        })
++                .show();
++    }
++
++    private interface ShortcutEditor {
++        void onDone(String title, String url);
++    }
++
++    private void editShortcutDialog(String title, String url, ShortcutEditor editor) {
++        LinearLayout box = new LinearLayout(mActivity);
++        box.setOrientation(LinearLayout.VERTICAL);
++        box.setPadding(dp(20), dp(8), dp(20), 0);
++        EditText titleInput = new EditText(mActivity);
++        titleInput.setHint("タイトル");
++        titleInput.setText(title);
++        EditText urlInput = new EditText(mActivity);
++        urlInput.setHint("URL");
++        urlInput.setText(url);
++        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        box.addView(titleInput);
++        box.addView(urlInput);
++        new AlertDialog.Builder(mActivity)
++                .setTitle("ショートカット")
++                .setView(box)
++                .setPositiveButton(
++                        "保存",
++                        (dialog, which) ->
++                                editor.onDone(
++                                        titleInput.getText().toString().trim(),
++                                        urlInput.getText().toString().trim()))
++                .setNegativeButton("キャンセル", null)
++                .show();
++    }
++
++    private void saveAndRender() {
++        LumoNtpConfig.save(mConfig);
++        render();
++    }
++
++    private void addWidgets(int gap) {
++        JSONArray widgets = LumoNtpConfig.widgets(mConfig);
++        List<JSONObject> enabled = new ArrayList<>();
++        for (int i = 0; i < widgets.length(); i++) {
++            JSONObject widget = widgets.optJSONObject(i);
++            if (widget != null && LumoNtpConfig.bool(widget, "enabled", false)) {
++                enabled.add(widget);
++            }
++        }
++        Collections.sort(
++                enabled,
++                Comparator.comparingInt(w -> LumoNtpConfig.num(w, "order", 0)));
++        for (JSONObject widget : enabled) {
++            int widthDp = LumoNtpConfig.num(widget, "width", 320);
++            int screenDp =
++                    Math.round(
++                            getResources().getDisplayMetrics().widthPixels
++                                    / getResources().getDisplayMetrics().density);
++            LinearLayout.LayoutParams params =
++                    new LinearLayout.LayoutParams(
++                            dp(Math.min(widthDp, screenDp - 32)),
++                            ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.gravity = Gravity.CENTER_HORIZONTAL;
++            params.bottomMargin = gap * 2 / 3;
++            mContent.addView(widgetCard(widget), params);
++        }
++    }
++
++    private View widgetCard(JSONObject widget) {
++        String id = LumoNtpConfig.str(widget, "id", "");
++        LinearLayout card = new LinearLayout(mActivity);
++        card.setOrientation(LinearLayout.VERTICAL);
++        JSONObject layout = LumoNtpConfig.section(mConfig, "layout");
++        String density = LumoNtpConfig.str(layout, "density", "standard");
++        int padding = dp("compact".equals(density) ? 10 : "relaxed".equals(density) ? 22 : 16);
++        card.setPadding(padding, padding, padding, padding);
++        card.setBackground(rounded(mCardColor, 16));
++        card.setElevation(dp(1));
++
++        String label = id;
++        for (int i = 0; i < LumoNtpConfig.WIDGET_IDS.length; i++) {
++            if (LumoNtpConfig.WIDGET_IDS[i].equals(id)) label = LumoNtpConfig.WIDGET_LABELS[i];
++        }
++        TextView title = text(label, 15, mTextColor, true);
++        LinearLayout.LayoutParams titleParams = blockParams(dp(8));
++        card.addView(title, titleParams);
++
++        switch (id) {
++            case "clock" -> {
++                TextView clockText = text("", 40, mTextColor, false);
++                clockText.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
++                card.addView(clockText);
++                mClockTexts.add(clockText);
++                TextView dateText = text("", 14, mSubTextColor, false);
++                card.addView(dateText);
++                mDateTexts.add(dateText);
++                updateClockTexts();
++            }
++            case "calendar" -> card.addView(calendarGrid());
++            case "bookmarks" -> addBookmarkRows(card);
++            case "recently_closed" -> addRecentlyClosedRows(card);
++            case "downloads" -> addDownloadRows(card);
++            case "memo" -> addMemo(card);
++            case "todo" -> addTodo(card);
++            case "open_tabs" -> addOpenTabRows(card);
++            case "lumo_info" -> {
++                String version = "";
++                try {
++                    version =
++                            mActivity
++                                    .getPackageManager()
++                                    .getPackageInfo(mActivity.getPackageName(), 0)
++                                    .versionName;
++                } catch (Exception ignored) {
++                }
++                card.addView(text("Lumo " + (version == null ? "" : version), 15, mTextColor, false));
++                card.addView(
++                        text(
++                                "新規タブのカスタマイズ（背景・時計・検索・ショートカット・ウィジェット）",
++                                13, mSubTextColor, false));
++            }
++            default -> card.addView(text(id, 14, mSubTextColor, false));
++        }
++        return card;
++    }
++
++    private View calendarGrid() {
++        Calendar now = Calendar.getInstance();
++        TextView month =
++                text(
++                        now.get(Calendar.YEAR) + "年" + (now.get(Calendar.MONTH) + 1) + "月",
++                        14, mSubTextColor, false);
++        LinearLayout box = new LinearLayout(mActivity);
++        box.setOrientation(LinearLayout.VERTICAL);
++        box.addView(month, blockParams(dp(6)));
++        GridLayout grid = new GridLayout(mActivity);
++        grid.setColumnCount(7);
++        String[] weekdays = {"日", "月", "火", "水", "木", "金", "土"};
++        for (String weekday : weekdays) {
++            TextView cell = text(weekday, 12, mSubTextColor, false);
++            cell.setGravity(Gravity.CENTER);
++            grid.addView(cell, calendarCellParams());
++        }
++        Calendar first = (Calendar) now.clone();
++        first.set(Calendar.DAY_OF_MONTH, 1);
++        int offset = first.get(Calendar.DAY_OF_WEEK) - 1;
++        for (int i = 0; i < offset; i++) {
++            grid.addView(new View(mActivity), calendarCellParams());
++        }
++        int days = now.getActualMaximum(Calendar.DAY_OF_MONTH);
++        for (int day = 1; day <= days; day++) {
++            TextView cell = text(String.valueOf(day), 14, mTextColor, false);
++            cell.setGravity(Gravity.CENTER);
++            if (day == now.get(Calendar.DAY_OF_MONTH)) {
++                GradientDrawable circle = new GradientDrawable();
++                circle.setShape(GradientDrawable.OVAL);
++                circle.setColor(mAccent);
++                cell.setBackground(circle);
++                cell.setTextColor(Color.WHITE);
++            }
++            grid.addView(cell, calendarCellParams());
++        }
++        box.addView(grid);
++        return box;
++    }
++
++    private GridLayout.LayoutParams calendarCellParams() {
++        GridLayout.LayoutParams params = new GridLayout.LayoutParams();
++        params.width = 0;
++        params.height = dp(34);
++        params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
++        return params;
++    }
++
++    private TextView rowText(String main, String sub) {
++        TextView view = text(sub == null || sub.isEmpty() ? main : main + "\n" + sub,
++                14, mTextColor, false);
++        view.setMaxLines(2);
++        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
++        view.setPadding(0, dp(7), 0, dp(7));
++        return view;
++    }
++
++    private void addBookmarkRows(LinearLayout card) {
++        List<String[]> bookmarks = mHost.bookmarks();
++        if (bookmarks.isEmpty()) {
++            card.addView(text("ブックマークはまだありません", 14, mSubTextColor, false));
++            return;
++        }
++        for (String[] bookmark : bookmarks) {
++            TextView row = rowText(bookmark[0], bookmark[1]);
++            row.setOnClickListener(v -> mHost.openUrl(bookmark[1], false));
++            card.addView(row);
++        }
++    }
++
++    private void addRecentlyClosedRows(LinearLayout card) {
++        String info = mHost.recentlyClosedInfo();
++        if (info == null || info.isEmpty()) {
++            card.addView(text("最近閉じたタブはありません", 14, mSubTextColor, false));
++            return;
++        }
++        card.addView(text(info, 14, mSubTextColor, false), blockParams(dp(8)));
++        Button restore = new Button(mActivity);
++        restore.setText("最後に閉じたタブを復元");
++        restore.setAllCaps(false);
++        restore.setTextColor(mAccent);
++        restore.setOnClickListener(v -> mHost.restoreRecentlyClosed());
++        card.addView(restore);
++    }
++
++    private void addDownloadRows(LinearLayout card) {
++        List<String[]> downloads = recentDownloads();
++        if (downloads.isEmpty()) {
++            card.addView(text("ダウンロードはありません", 14, mSubTextColor, false));
++        } else {
++            for (String[] download : downloads) {
++                card.addView(rowText(download[0], download[1]));
++            }
++        }
++        Button open = new Button(mActivity);
++        open.setText("ダウンロードを開く");
++        open.setAllCaps(false);
++        open.setTextColor(mAccent);
++        open.setOnClickListener(
++                v -> {
++                    try {
++                        mActivity.startActivity(
++                                new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
++                    } catch (Exception e) {
++                        Toast.makeText(mActivity, "ダウンロード画面を開けませんでした", Toast.LENGTH_SHORT)
++                                .show();
++                    }
++                });
++        card.addView(open);
++    }
++
++    /** Real download state from the system download manager. */
++    private List<String[]> recentDownloads() {
++        List<String[]> result = new ArrayList<>();
++        DownloadManager manager =
++                (DownloadManager) mActivity.getSystemService(Context.DOWNLOAD_SERVICE);
++        if (manager == null) return result;
++        DownloadManager.Query query = new DownloadManager.Query();
++        query.setOrderBy(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP,
++                DownloadManager.Query.ORDER_DESCENDING);
++        try (Cursor cursor = manager.query(query)) {
++            if (cursor == null) return result;
++            int titleIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE);
++            int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
++            int downloadedIndex =
++                    cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
++            int totalIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
++            while (cursor.moveToNext() && result.size() < 5) {
++                String title = titleIndex >= 0 ? cursor.getString(titleIndex) : "";
++                int status = statusIndex >= 0 ? cursor.getInt(statusIndex) : 0;
++                long downloaded = downloadedIndex >= 0 ? cursor.getLong(downloadedIndex) : 0;
++                long total = totalIndex >= 0 ? cursor.getLong(totalIndex) : -1;
++                String state =
++                        switch (status) {
++                            case DownloadManager.STATUS_SUCCESSFUL -> "完了";
++                            case DownloadManager.STATUS_RUNNING ->
++                                    total > 0
++                                            ? "ダウンロード中 " + (downloaded * 100 / total) + "%"
++                                            : "ダウンロード中";
++                            case DownloadManager.STATUS_PENDING -> "待機中";
++                            case DownloadManager.STATUS_PAUSED -> "一時停止中";
++                            case DownloadManager.STATUS_FAILED -> "失敗";
++                            default -> "";
++                        };
++                result.add(new String[] {title == null ? "" : title, state});
++            }
++        } catch (Exception ignored) {
++            // The widget shows its empty state if the provider is unavailable.
++        }
++        return result;
++    }
++
++    private void addMemo(LinearLayout card) {
++        EditText memo = new EditText(mActivity);
++        mMemoInput = memo;
++        memo.setHint("メモ");
++        memo.setText(LumoNtpConfig.loadMemo());
++        memo.setTextColor(mTextColor);
++        memo.setHintTextColor(mSubTextColor);
++        memo.setMinLines(3);
++        memo.setGravity(Gravity.TOP | Gravity.START);
++        memo.setBackground(rounded(mDark ? 0xFF1F2123 : 0xFFF1F3F4, 12));
++        memo.setPadding(dp(12), dp(10), dp(12), dp(10));
++        final Runnable[] pending = new Runnable[1];
++        memo.addTextChangedListener(
++                new TextWatcher() {
++                    @Override
++                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
++
++                    @Override
++                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
++
++                    @Override
++                    public void afterTextChanged(Editable s) {
++                        if (pending[0] != null) mHandler.removeCallbacks(pending[0]);
++                        String value = s.toString();
++                        pending[0] = () -> LumoNtpConfig.saveMemo(value);
++                        mHandler.postDelayed(pending[0], 250);
++                    }
++                });
++        card.addView(memo);
++    }
++
++    private void addTodo(LinearLayout card) {
++        JSONArray todos = LumoNtpConfig.loadTodos();
++        LinearLayout list = new LinearLayout(mActivity);
++        list.setOrientation(LinearLayout.VERTICAL);
++        for (int i = 0; i < todos.length(); i++) {
++            JSONObject todo = todos.optJSONObject(i);
++            if (todo == null) continue;
++            final int index = i;
++            LinearLayout row = new LinearLayout(mActivity);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            CheckBox box = new CheckBox(mActivity);
++            box.setChecked(LumoNtpConfig.bool(todo, "done", false));
++            box.setButtonTintList(ColorStateList.valueOf(mAccent));
++            TextView label =
++                    text(LumoNtpConfig.str(todo, "text", ""), 15, mTextColor, false);
++            if (box.isChecked()) {
++                label.setPaintFlags(label.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
++                label.setTextColor(mSubTextColor);
++            }
++            box.setOnCheckedChangeListener(
++                    (button, checked) -> {
++                        LumoNtpConfig.put(todo, "done", checked);
++                        LumoNtpConfig.saveTodos(todos);
++                        render();
++                    });
++            row.addView(box);
++            LinearLayout.LayoutParams labelParams =
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
++            row.addView(label, labelParams);
++            Button delete = new Button(mActivity);
++            delete.setText("削除");
++            delete.setAllCaps(false);
++            delete.setTextColor(mSubTextColor);
++            delete.setOnClickListener(
++                    v -> {
++                        todos.remove(index);
++                        LumoNtpConfig.saveTodos(todos);
++                        render();
++                    });
++            row.addView(delete);
++            list.addView(row);
++        }
++        card.addView(list);
++        EditText input = new EditText(mActivity);
++        input.setHint("追加して Enter");
++        input.setSingleLine(true);
++        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        input.setTextColor(mTextColor);
++        input.setHintTextColor(mSubTextColor);
++        input.setOnEditorActionListener(
++                (v, actionId, event) -> {
++                    String value = input.getText().toString().trim();
++                    if (!value.isEmpty()) {
++                        JSONObject todo = new JSONObject();
++                        LumoNtpConfig.put(todo, "text", value);
++                        LumoNtpConfig.put(todo, "done", false);
++                        todos.put(todo);
++                        LumoNtpConfig.saveTodos(todos);
++                        render();
++                    }
++                    return true;
++                });
++        card.addView(input);
++    }
++
++    private void addOpenTabRows(LinearLayout card) {
++        List<String[]> tabs = mHost.openTabs();
++        if (tabs.isEmpty()) {
++            card.addView(text("開いているタブはありません", 14, mSubTextColor, false));
++            return;
++        }
++        for (int i = 0; i < tabs.size(); i++) {
++            final int index = i;
++            TextView row = rowText(tabs.get(i)[0], tabs.get(i)[1]);
++            row.setOnClickListener(v -> mHost.selectTab(index));
++            card.addView(row);
++        }
++    }
++
++    // ------------------------------------------------------------------
++    // Customize panel ("Lumo をカスタマイズ")
++    // ------------------------------------------------------------------
++
++    private Dialog mPanelDialog;
++    private LinearLayout mPanelContent;
++
++    private void showCustomizePanel() {
++        mPanelDialog = new Dialog(mActivity);
++        mPanelDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
++        ScrollView scroll = new ScrollView(mActivity);
++        mPanelContent = new LinearLayout(mActivity);
++        mPanelContent.setOrientation(LinearLayout.VERTICAL);
++        mPanelContent.setPadding(dp(20), dp(16), dp(20), dp(24));
++        mPanelContent.setBackgroundColor(mDark ? 0xFF202124 : Color.WHITE);
++        scroll.addView(mPanelContent);
++        buildPanel();
++        mPanelDialog.setContentView(scroll);
++        Window window = mPanelDialog.getWindow();
++        if (window != null) {
++            window.setLayout(
++                    Math.round(getResources().getDisplayMetrics().widthPixels * 0.94f),
++                    Math.round(getResources().getDisplayMetrics().heightPixels * 0.88f));
++            window.setBackgroundDrawable(rounded(mDark ? 0xFF202124 : Color.WHITE, 20));
++        }
++        mPanelDialog.show();
++    }
++
++    private void rebuildPanel() {
++        if (mPanelContent != null) {
++            mPanelContent.removeAllViews();
++            buildPanel();
++        }
++    }
++
++    private void panelTitle(String title) {
++        TextView view = text(title, 17, mTextColor, true);
++        LinearLayout.LayoutParams params = blockParams(dp(8));
++        params.topMargin = dp(18);
++        mPanelContent.addView(view, params);
++    }
++
++    private LinearLayout panelRow(String label) {
++        LinearLayout row = new LinearLayout(mActivity);
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        TextView labelView = text(label, 15, mTextColor, false);
++        row.addView(
++                labelView,
++                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        mPanelContent.addView(row, blockParams(dp(4)));
++        return row;
++    }
++
++    private void switchRow(String section, String key, String label, boolean fallback) {
++        LinearLayout row = panelRow(label);
++        Switch toggle = new Switch(mActivity);
++        toggle.setChecked(
++                LumoNtpConfig.bool(LumoNtpConfig.section(mConfig, section), key, fallback));
++        toggle.setThumbTintList(ColorStateList.valueOf(mAccent));
++        toggle.setOnCheckedChangeListener(
++                (button, checked) -> {
++                    LumoNtpConfig.put(
++                            LumoNtpConfig.mutableSection(mConfig, section), key, checked);
++                    saveAndRender();
++                });
++        row.addView(toggle);
++    }
++
++    private void sliderRow(
++            String section, String key, String label, int min, int max, int fallback) {
++        JSONObject obj = LumoNtpConfig.section(mConfig, section);
++        int value = Math.max(min, Math.min(max, LumoNtpConfig.num(obj, key, fallback)));
++        LinearLayout row = panelRow(label);
++        TextView valueView = text(String.valueOf(value), 14, mSubTextColor, false);
++        row.addView(valueView);
++        SeekBar seek = new SeekBar(mActivity);
++        seek.setMax(max - min);
++        seek.setProgress(value - min);
++        seek.setProgressTintList(ColorStateList.valueOf(mAccent));
++        seek.setThumbTintList(ColorStateList.valueOf(mAccent));
++        seek.setOnSeekBarChangeListener(
++                new SeekBar.OnSeekBarChangeListener() {
++                    @Override
++                    public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
++                        if (!fromUser) return;
++                        int next = min + progress;
++                        valueView.setText(String.valueOf(next));
++                        LumoNtpConfig.put(
++                                LumoNtpConfig.mutableSection(mConfig, section), key, next);
++                        saveAndRender();
++                    }
++
++                    @Override
++                    public void onStartTrackingTouch(SeekBar bar) {}
++
++                    @Override
++                    public void onStopTrackingTouch(SeekBar bar) {}
++                });
++        mPanelContent.addView(seek, blockParams(dp(4)));
++    }
++
++    private void spinnerRow(
++            String section,
++            String key,
++            String label,
++            String[] values,
++            String[] labels,
++            String fallback) {
++        LinearLayout row = panelRow(label);
++        Spinner spinner = new Spinner(mActivity);
++        ArrayAdapter<String> adapter =
++                new ArrayAdapter<>(
++                        mActivity, android.R.layout.simple_spinner_item, labels);
++        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++        spinner.setAdapter(adapter);
++        String current = LumoNtpConfig.str(LumoNtpConfig.section(mConfig, section), key, fallback);
++        int selected = 0;
++        for (int i = 0; i < values.length; i++) {
++            if (values[i].equals(current)) selected = i;
++        }
++        spinner.setSelection(selected);
++        spinner.setOnItemSelectedListener(
++                new android.widget.AdapterView.OnItemSelectedListener() {
++                    private boolean mFirst = true;
++
++                    @Override
++                    public void onItemSelected(
++                            android.widget.AdapterView<?> parent, View view, int pos, long id) {
++                        if (mFirst) {
++                            mFirst = false;
++                            return;
++                        }
++                        Object stored =
++                                "weight".equals(key)
++                                        ? Integer.parseInt(values[pos])
++                                        : values[pos];
++                        LumoNtpConfig.put(
++                                LumoNtpConfig.mutableSection(mConfig, section), key, stored);
++                        saveAndRender();
++                    }
++
++                    @Override
++                    public void onNothingSelected(android.widget.AdapterView<?> parent) {}
++                });
++        row.addView(spinner);
++    }
++
++    private void textRow(String section, String key, String label, String fallback) {
++        LinearLayout row = panelRow(label);
++        EditText input = new EditText(mActivity);
++        input.setSingleLine(true);
++        input.setText(
++                LumoNtpConfig.str(LumoNtpConfig.section(mConfig, section), key, fallback));
++        input.setTextColor(mTextColor);
++        input.setLayoutParams(new LinearLayout.LayoutParams(dp(190), -2));
++        input.addTextChangedListener(
++                new TextWatcher() {
++                    @Override
++                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
++
++                    @Override
++                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
++
++                    @Override
++                    public void afterTextChanged(Editable s) {
++                        LumoNtpConfig.put(
++                                LumoNtpConfig.mutableSection(mConfig, section),
++                                key, s.toString());
++                        saveAndRender();
++                    }
++                });
++        row.addView(input);
++    }
++
++    private void colorRow(String section, String key, String label, String fallback) {
++        LinearLayout row = panelRow(label);
++        View swatch = new View(mActivity);
++        String current =
++                LumoNtpConfig.str(LumoNtpConfig.section(mConfig, section), key, fallback);
++        swatch.setBackground(rounded(parseColor(current, Color.BLACK), 8));
++        LinearLayout.LayoutParams swatchParams = new LinearLayout.LayoutParams(dp(28), dp(28));
++        swatchParams.rightMargin = dp(8);
++        row.addView(swatch, swatchParams);
++        EditText input = new EditText(mActivity);
++        input.setSingleLine(true);
++        input.setText(current);
++        input.setTextColor(mTextColor);
++        input.setLayoutParams(new LinearLayout.LayoutParams(dp(120), -2));
++        input.addTextChangedListener(
++                new TextWatcher() {
++                    @Override
++                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
++
++                    @Override
++                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
++
++                    @Override
++                    public void afterTextChanged(Editable s) {
++                        String value = s.toString().trim();
++                        if (value.matches("^#[0-9a-fA-F]{6}$")) {
++                            swatch.setBackground(rounded(parseColor(value, Color.BLACK), 8));
++                            LumoNtpConfig.put(
++                                    LumoNtpConfig.mutableSection(mConfig, section), key, value);
++                            saveAndRender();
++                        }
++                    }
++                });
++        row.addView(input);
++        swatch.setOnClickListener(v -> showColorPalette(section, key, input, swatch));
++    }
++
++    private void showColorPalette(String section, String key, EditText input, View swatch) {
++        String[] colors = {
++            "#ffffff", "#f8f9fa", "#202124", "#000000", "#1a73e8", "#00acc1", "#00bcd4",
++            "#188038", "#fb8c00", "#e37400", "#d93025", "#9334e6", "#e3f2fd", "#102a43"
++        };
++        GridLayout grid = new GridLayout(mActivity);
++        grid.setColumnCount(7);
++        grid.setPadding(dp(16), dp(16), dp(16), dp(16));
++        AlertDialog[] holder = new AlertDialog[1];
++        for (String color : colors) {
++            View cell = new View(mActivity);
++            cell.setBackground(rounded(parseColor(color, Color.BLACK), 10));
++            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
++            params.width = dp(40);
++            params.height = dp(40);
++            params.setMargins(dp(4), dp(4), dp(4), dp(4));
++            cell.setLayoutParams(params);
++            cell.setOnClickListener(
++                    v -> {
++                        input.setText(color);
++                        swatch.setBackground(rounded(parseColor(color, Color.BLACK), 8));
++                        LumoNtpConfig.put(
++                                LumoNtpConfig.mutableSection(mConfig, section), key, color);
++                        saveAndRender();
++                        if (holder[0] != null) holder[0].dismiss();
++                    });
++            grid.addView(cell);
++        }
++        holder[0] =
++                new AlertDialog.Builder(mActivity)
++                        .setTitle("色を選択")
++                        .setView(grid)
++                        .setNegativeButton("キャンセル", null)
++                        .show();
++    }
++
++    private Button panelButton(String label, View.OnClickListener listener) {
++        Button button = new Button(mActivity);
++        button.setText(label);
++        button.setAllCaps(false);
++        button.setTextColor(mAccent);
++        button.setOnClickListener(listener);
++        return button;
++    }
++
++    private void buildPanel() {
++        TextView heading = text("Lumo をカスタマイズ", 20, mTextColor, true);
++        mPanelContent.addView(heading, blockParams(dp(4)));
++
++        LinearLayout enableRow = panelRow("新規タブのカスタマイズを使う");
++        Switch enableToggle = new Switch(mActivity);
++        enableToggle.setChecked(LumoNtpConfig.isEnabled());
++        enableToggle.setThumbTintList(ColorStateList.valueOf(mAccent));
++        enableToggle.setOnCheckedChangeListener(
++                (button, checked) -> {
++                    LumoNtpConfig.setEnabled(checked);
++                    render();
++                    if (!checked && mPanelDialog != null) mPanelDialog.dismiss();
++                });
++        enableRow.addView(enableToggle);
++
++        panelTitle("プリセット");
++        LinearLayout presetRow = new LinearLayout(mActivity);
++        presetRow.setOrientation(LinearLayout.HORIZONTAL);
++        String[][] presets = {
++            {"default", "標準"}, {"minimal", "ミニマル"}, {"focus", "集中（ダーク）"}, {"colorful", "カラフル"}
++        };
++        for (String[] preset : presets) {
++            presetRow.addView(
++                    panelButton(
++                            preset[1],
++                            v -> {
++                                mConfig = LumoNtpConfig.preset(preset[0]);
++                                saveAndRender();
++                                rebuildPanel();
++                            }));
++        }
++        mPanelContent.addView(presetRow, blockParams(dp(4)));
++        LinearLayout ioRow = new LinearLayout(mActivity);
++        ioRow.setOrientation(LinearLayout.HORIZONTAL);
++        ioRow.addView(panelButton("エクスポート", v -> exportConfig()));
++        ioRow.addView(panelButton("インポート", v -> importConfig()));
++        ioRow.addView(
++                panelButton(
++                        "リセット",
++                        v ->
++                                new AlertDialog.Builder(mActivity)
++                                        .setTitle("リセット")
++                                        .setMessage("カスタマイズを標準に戻しますか？")
++                                        .setPositiveButton(
++                                                "リセット",
++                                                (dialog, which) -> {
++                                                    LumoNtpConfig.reset();
++                                                    mConfig = LumoNtpConfig.load();
++                                                    render();
++                                                    rebuildPanel();
++                                                })
++                                        .setNegativeButton("キャンセル", null)
++                                        .show()));
++        mPanelContent.addView(ioRow, blockParams(dp(4)));
++
++        panelTitle("背景");
++        spinnerRow("background", "mode", "種類",
++                new String[] {"solid", "gradient", "pattern", "image"},
++                new String[] {"単色", "グラデーション", "柄", "画像"}, "solid");
++        colorRow("background", "color", "色", "#ffffff");
++        colorRow("background", "color2", "色 2", "#00bcd4");
++        sliderRow("background", "gradientAngle", "角度", 0, 360, 135);
++        spinnerRow("background", "pattern", "柄",
++                new String[] {"none", "dots", "grid", "diagonal"},
++                new String[] {"なし", "ドット", "格子", "斜線"}, "none");
++        LinearLayout imageRow = panelRow("ローカル画像");
++        imageRow.addView(panelButton("ファイルを選択", v -> pickBackgroundImage()));
++        spinnerRow("background", "imageFit", "フィット",
++                new String[] {"cover", "contain"},
++                new String[] {"全体を覆う", "全体を表示"}, "cover");
++        spinnerRow("background", "imagePosition", "位置",
++                new String[] {"center", "top", "bottom", "left", "right"},
++                new String[] {"中央", "上", "下", "左", "右"}, "center");
++        switchRow("background", "imageRepeat", "繰り返し", false);
++        sliderRow("background", "darkness", "暗さ", 0, 100, 0);
++        sliderRow("background", "blur", "ぼかし", 0, 40, 0);
++        sliderRow("background", "saturation", "彩度", 0, 200, 100);
++        colorRow("background", "overlayColor", "オーバーレイ色", "#000000");
++        sliderRow("background", "overlayOpacity", "オーバーレイの濃さ", 0, 100, 0);
++
++        panelTitle("時計・日付");
++        switchRow("clock", "enabled", "表示", true);
++        switchRow("clock", "format24h", "24 時間表示", true);
++        switchRow("clock", "showSeconds", "秒表示", false);
++        sliderRow("clock", "size", "サイズ", 24, 120, 64);
++        spinnerRow("clock", "weight", "太さ",
++                new String[] {"100", "300", "500", "700"},
++                new String[] {"細い", "標準", "中", "太い"}, "300");
++        switchRow("clock", "showDate", "日付を表示", true);
++        spinnerRow("clock", "dateFormat", "日付の書式",
++                new String[] {"weekday-month-day", "full", "month-day"},
++                new String[] {"曜日・月日", "年月日・曜日", "月日のみ"}, "weekday-month-day");
++        spinnerRow("clock", "align", "配置",
++                new String[] {"left", "center", "right"},
++                new String[] {"左", "中央", "右"}, "center");
++        colorRow("clock", "color", "色", "#202124");
++        sliderRow("clock", "opacity", "不透明度", 0, 100, 100);
++
++        panelTitle("挨拶文");
++        switchRow("greeting", "enabled", "表示", true);
++        switchRow("greeting", "useTimeOfDay", "時間帯で切り替え", true);
++        textRow("greeting", "name", "名前", "");
++        textRow("greeting", "morning", "朝", "おはようございます");
++        textRow("greeting", "afternoon", "昼", "こんにちは");
++        textRow("greeting", "evening", "夜", "こんばんは");
++
++        panelTitle("検索バー");
++        switchRow("search", "enabled", "表示", true);
++        spinnerRow("search", "engine", "検索エンジン",
++                new String[] {"default", "google", "bing", "duckduckgo", "yahoo_jp", "brave"},
++                new String[] {
++                    "既定の検索エンジン", "Google", "Bing", "DuckDuckGo", "Yahoo! JAPAN", "Brave"
++                },
++                "default");
++        sliderRow("search", "width", "幅", 240, 900, 560);
++        sliderRow("search", "height", "高さ", 36, 72, 48);
++        sliderRow("search", "radius", "角丸", 0, 36, 24);
++        sliderRow("search", "bgOpacity", "背景の不透明度", 0, 100, 90);
++        sliderRow("search", "blur", "ぼかし", 0, 40, 0);
++        textRow("search", "placeholder", "プレースホルダ", "検索、または URL を入力");
++        spinnerRow("search", "align", "配置",
++                new String[] {"left", "center", "right"},
++                new String[] {"左", "中央", "右"}, "center");
++
++        panelTitle("ショートカット");
++        sliderRow("shortcuts", "columns", "列数", 2, 10, 5);
++        sliderRow("shortcuts", "rows", "行数", 1, 6, 2);
++        sliderRow("shortcuts", "tileSize", "タイルサイズ", 56, 140, 96);
++        sliderRow("shortcuts", "gap", "間隔", 0, 40, 16);
++        sliderRow("shortcuts", "radius", "角丸", 0, 40, 16);
++        colorRow("shortcuts", "bgColor", "背景色", "#ffffff");
++        sliderRow("shortcuts", "bgOpacity", "背景の不透明度", 0, 100, 70);
++        switchRow("shortcuts", "showLabel", "ラベル表示", true);
++        colorRow("shortcuts", "labelColor", "ラベルの色", "#202124");
++        sliderRow("shortcuts", "labelSize", "ラベルのサイズ", 9, 20, 12);
++        sliderRow("shortcuts", "faviconSize", "ファビコンサイズ", 16, 64, 32);
++        switchRow("shortcuts", "openInNewTab", "新しいタブで開く", false);
++        buildShortcutEditor();
++
++        panelTitle("ウィジェット");
++        buildWidgetEditor();
++
++        panelTitle("レイアウト");
++        spinnerRow("layout", "verticalAlign", "縦位置",
++                new String[] {"top", "center"}, new String[] {"上寄せ", "中央"}, "center");
++        sliderRow("layout", "maxWidth", "最大幅", 360, 1400, 960);
++        sliderRow("layout", "gap", "間隔", 0, 64, 24);
++        spinnerRow("layout", "density", "密度",
++                new String[] {"relaxed", "standard", "compact"},
++                new String[] {"ゆったり", "標準", "コンパクト"}, "standard");
++        sliderRow("layout", "fontScale", "文字サイズ倍率", 70, 150, 100);
++
++        panelTitle("テーマ");
++        spinnerRow("theme", "mode", "モード",
++                new String[] {"light", "dark", "system"},
++                new String[] {"ライト", "ダーク", "システム連動"}, "system");
++        colorRow("theme", "accent", "アクセントカラー", "#00acc1");
++
++        Button close = panelButton("閉じる", v -> mPanelDialog.dismiss());
++        LinearLayout.LayoutParams closeParams = blockParams(0);
++        closeParams.topMargin = dp(20);
++        closeParams.gravity = Gravity.END;
++        mPanelContent.addView(close, closeParams);
++    }
++
++    private void buildShortcutEditor() {
++        JSONObject shortcuts = LumoNtpConfig.mutableSection(mConfig, "shortcuts");
++        JSONArray items = shortcuts.optJSONArray("items");
++        if (items == null) {
++            items = new JSONArray();
++            LumoNtpConfig.put(shortcuts, "items", items);
++        }
++        final JSONArray shortcutItems = items;
++        for (int i = 0; i < shortcutItems.length(); i++) {
++            JSONObject item = shortcutItems.optJSONObject(i);
++            if (item == null) continue;
++            final int index = i;
++            LinearLayout row = new LinearLayout(mActivity);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            EditText titleInput = new EditText(mActivity);
++            titleInput.setHint("タイトル");
++            titleInput.setSingleLine(true);
++            titleInput.setText(LumoNtpConfig.str(item, "title", ""));
++            titleInput.setTextColor(mTextColor);
++            titleInput.addTextChangedListener(
++                    simpleWatcher(
++                            value -> {
++                                LumoNtpConfig.put(item, "title", value);
++                                saveAndRender();
++                            }));
++            row.addView(
++                    titleInput,
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++            EditText urlInput = new EditText(mActivity);
++            urlInput.setHint("URL");
++            urlInput.setSingleLine(true);
++            urlInput.setText(LumoNtpConfig.str(item, "url", ""));
++            urlInput.setTextColor(mTextColor);
++            urlInput.addTextChangedListener(
++                    simpleWatcher(
++                            value -> {
++                                LumoNtpConfig.put(item, "url", value);
++                                saveAndRender();
++                            }));
++            row.addView(
++                    urlInput,
++                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
++            row.addView(
++                    panelButton(
++                            "削除",
++                            v -> {
++                                shortcutItems.remove(index);
++                                saveAndRender();
++                                rebuildPanel();
++                            }));
++            mPanelContent.addView(row, blockParams(dp(4)));
++        }
++        mPanelContent.addView(
++                panelButton(
++                        "ショートカットを追加",
++                        v -> {
++                            JSONObject item = new JSONObject();
++                            LumoNtpConfig.put(item, "title", "");
++                            LumoNtpConfig.put(item, "url", "https://");
++                            shortcutItems.put(item);
++                            saveAndRender();
++                            rebuildPanel();
++                        }),
++                blockParams(dp(4)));
++    }
++
++    private interface TextConsumer {
++        void accept(String value);
++    }
++
++    private TextWatcher simpleWatcher(TextConsumer consumer) {
++        return new TextWatcher() {
++            @Override
++            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
++
++            @Override
++            public void onTextChanged(CharSequence s, int start, int before, int count) {}
++
++            @Override
++            public void afterTextChanged(Editable s) {
++                consumer.accept(s.toString());
++            }
++        };
++    }
++
++    private void buildWidgetEditor() {
++        JSONArray widgets = LumoNtpConfig.widgets(mConfig);
++        // Materialize every known widget so toggles always exist, keeping
++        // the stored order and width for the ones already present.
++        List<JSONObject> ordered = new ArrayList<>();
++        for (int i = 0; i < LumoNtpConfig.WIDGET_IDS.length; i++) {
++            String id = LumoNtpConfig.WIDGET_IDS[i];
++            JSONObject found = null;
++            for (int j = 0; j < widgets.length(); j++) {
++                JSONObject candidate = widgets.optJSONObject(j);
++                if (candidate != null && id.equals(LumoNtpConfig.str(candidate, "id", ""))) {
++                    found = candidate;
++                    break;
++                }
++            }
++            if (found == null) {
++                found = new JSONObject();
++                LumoNtpConfig.put(found, "id", id);
++                LumoNtpConfig.put(found, "enabled", false);
++                LumoNtpConfig.put(found, "order", i);
++                LumoNtpConfig.put(found, "width", 320);
++            }
++            ordered.add(found);
++        }
++        Collections.sort(
++                ordered, Comparator.comparingInt(w -> LumoNtpConfig.num(w, "order", 0)));
++        JSONArray stored = new JSONArray();
++        for (JSONObject widget : ordered) stored.put(widget);
++        LumoNtpConfig.put(mConfig, "widgets", stored);
++
++        for (int i = 0; i < ordered.size(); i++) {
++            JSONObject widget = ordered.get(i);
++            final int index = i;
++            String id = LumoNtpConfig.str(widget, "id", "");
++            String label = id;
++            for (int j = 0; j < LumoNtpConfig.WIDGET_IDS.length; j++) {
++                if (LumoNtpConfig.WIDGET_IDS[j].equals(id)) {
++                    label = LumoNtpConfig.WIDGET_LABELS[j];
++                }
++            }
++            LinearLayout row = panelRow(label);
++            row.addView(
++                    panelButton(
++                            "上へ",
++                            v -> {
++                                if (index == 0) return;
++                                swapWidgetOrder(ordered, index, index - 1);
++                            }));
++            row.addView(
++                    panelButton(
++                            "下へ",
++                            v -> {
++                                if (index >= ordered.size() - 1) return;
++                                swapWidgetOrder(ordered, index, index + 1);
++                            }));
++            Switch toggle = new Switch(mActivity);
++            toggle.setChecked(LumoNtpConfig.bool(widget, "enabled", false));
++            toggle.setThumbTintList(ColorStateList.valueOf(mAccent));
++            toggle.setOnCheckedChangeListener(
++                    (button, checked) -> {
++                        LumoNtpConfig.put(widget, "enabled", checked);
++                        saveAndRender();
++                    });
++            row.addView(toggle);
++
++            LinearLayout widthRow = panelRow("　幅");
++            TextView widthValue =
++                    text(
++                            String.valueOf(LumoNtpConfig.num(widget, "width", 320)),
++                            14, mSubTextColor, false);
++            widthRow.addView(widthValue);
++            SeekBar seek = new SeekBar(mActivity);
++            seek.setMax(800 - 200);
++            seek.setProgress(
++                    Math.max(200, Math.min(800, LumoNtpConfig.num(widget, "width", 320))) - 200);
++            seek.setProgressTintList(ColorStateList.valueOf(mAccent));
++            seek.setThumbTintList(ColorStateList.valueOf(mAccent));
++            seek.setOnSeekBarChangeListener(
++                    new SeekBar.OnSeekBarChangeListener() {
++                        @Override
++                        public void onProgressChanged(
++                                SeekBar bar, int progress, boolean fromUser) {
++                            if (!fromUser) return;
++                            int next = 200 + progress;
++                            widthValue.setText(String.valueOf(next));
++                            LumoNtpConfig.put(widget, "width", next);
++                            saveAndRender();
++                        }
++
++                        @Override
++                        public void onStartTrackingTouch(SeekBar bar) {}
++
++                        @Override
++                        public void onStopTrackingTouch(SeekBar bar) {}
++                    });
++            mPanelContent.addView(seek, blockParams(dp(4)));
++        }
++    }
++
++    private void swapWidgetOrder(List<JSONObject> ordered, int a, int b) {
++        int orderA = LumoNtpConfig.num(ordered.get(a), "order", a);
++        int orderB = LumoNtpConfig.num(ordered.get(b), "order", b);
++        if (orderA == orderB) {
++            orderA = a;
++            orderB = b;
++        }
++        LumoNtpConfig.put(ordered.get(a), "order", orderB);
++        LumoNtpConfig.put(ordered.get(b), "order", orderA);
++        saveAndRender();
++        rebuildPanel();
++    }
++
++    private void exportConfig() {
++        String json = mConfig.toString();
++        ClipboardManager clipboard =
++                (ClipboardManager) mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
++        if (clipboard != null) {
++            clipboard.setPrimaryClip(ClipData.newPlainText("Lumo NTP config", json));
++        }
++        Intent share = new Intent(Intent.ACTION_SEND);
++        share.setType("application/json");
++        share.putExtra(Intent.EXTRA_SUBJECT, "lumo-ntp-config.json");
++        share.putExtra(Intent.EXTRA_TEXT, json);
++        try {
++            mActivity.startActivity(Intent.createChooser(share, "エクスポート"));
++        } catch (Exception e) {
++            Toast.makeText(mActivity, "クリップボードにコピーしました", Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    private void importConfig() {
++        EditText input = new EditText(mActivity);
++        input.setHint("設定 JSON を貼り付け");
++        input.setMinLines(5);
++        ClipboardManager clipboard =
++                (ClipboardManager) mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
++        if (clipboard != null
++                && clipboard.hasPrimaryClip()
++                && clipboard.getPrimaryClip() != null
++                && clipboard.getPrimaryClip().getItemCount() > 0) {
++            CharSequence pasted =
++                    clipboard.getPrimaryClip().getItemAt(0).coerceToText(mActivity);
++            if (pasted != null && LumoNtpConfig.parseOrNull(pasted.toString()) != null) {
++                input.setText(pasted);
++            }
++        }
++        new AlertDialog.Builder(mActivity)
++                .setTitle("インポート")
++                .setView(input)
++                .setPositiveButton(
++                        "インポート",
++                        (dialog, which) -> {
++                            JSONObject parsed =
++                                    LumoNtpConfig.parseOrNull(input.getText().toString());
++                            if (parsed == null) {
++                                Toast.makeText(
++                                                mActivity,
++                                                "読み込める設定 JSON ではありませんでした",
++                                                Toast.LENGTH_LONG)
++                                        .show();
++                                return;
++                            }
++                            mConfig = parsed;
++                            saveAndRender();
++                            rebuildPanel();
++                            Toast.makeText(mActivity, "インポートしました", Toast.LENGTH_SHORT)
++                                    .show();
++                        })
++                .setNegativeButton("キャンセル", null)
++                .show();
++    }
++
++    private void pickBackgroundImage() {
++        sPendingImageTarget = this;
++        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++        intent.setType("image/*");
++        intent.addCategory(Intent.CATEGORY_OPENABLE);
++        try {
++            mActivity.startActivityForResult(intent, IMAGE_PICK_REQUEST_CODE);
++        } catch (Exception e) {
++            sPendingImageTarget = null;
++            Toast.makeText(mActivity, "ファイル選択を開けませんでした", Toast.LENGTH_SHORT).show();
++        }
++    }
++
++    /** Called from ChromeTabbedActivity.onActivityResult for the image picker. */
++    public static void onActivityResult(int requestCode, int resultCode, Intent data) {
++        if (requestCode != IMAGE_PICK_REQUEST_CODE) return;
++        LumoNtpView target = sPendingImageTarget;
++        sPendingImageTarget = null;
++        if (target == null || resultCode != Activity.RESULT_OK || data == null) return;
++        Uri uri = data.getData();
++        if (uri == null) return;
++        new Thread(
++                        () -> {
++                            String dataUrl = target.readImageAsDataUrl(uri);
++                            target.post(
++                                    () -> {
++                                        if (dataUrl == null) {
++                                            Toast.makeText(
++                                                            target.mActivity,
++                                                            "画像を読み込めませんでした",
++                                                            Toast.LENGTH_SHORT)
++                                                    .show();
++                                            return;
++                                        }
++                                        LumoNtpConfig.saveBackgroundImage(dataUrl);
++                                        JSONObject bg =
++                                                LumoNtpConfig.mutableSection(
++                                                        target.mConfig, "background");
++                                        LumoNtpConfig.put(bg, "mode", "image");
++                                        target.saveAndRender();
++                                        target.rebuildPanel();
++                                    });
++                        })
++                .start();
++    }
++
++    private String readImageAsDataUrl(Uri uri) {
++        try (InputStream stream = mActivity.getContentResolver().openInputStream(uri)) {
++            if (stream == null) return null;
++            Bitmap bitmap = BitmapFactory.decodeStream(stream);
++            if (bitmap == null) return null;
++            int maxDimension = 1600;
++            int width = bitmap.getWidth();
++            int height = bitmap.getHeight();
++            if (Math.max(width, height) > maxDimension) {
++                float scale = (float) maxDimension / Math.max(width, height);
++                bitmap =
++                        Bitmap.createScaledBitmap(
++                                bitmap,
++                                Math.round(width * scale),
++                                Math.round(height * scale),
++                                true);
++            }
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out);
++            return "data:image/jpeg;base64,"
++                    + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.java b/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.java
+@@ -17,6 +17,7 @@
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.widget.FrameLayout;
+ 
+ import androidx.annotation.ColorInt;
+ import androidx.annotation.Px;
+@@ -86,10 +87,12 @@
+ import org.chromium.chrome.browser.suggestions.tile.TileGroup;
+ import org.chromium.chrome.browser.suggestions.tile.TileGroupDelegateImpl;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabLaunchType;
+ import org.chromium.chrome.browser.tab.TabHidingType;
+ import org.chromium.chrome.browser.tab.TabObserver;
+ import org.chromium.chrome.browser.tab.TabSelectionType;
+ import org.chromium.chrome.browser.tab_ui.InvalidationAwareThumbnailProvider;
++import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.tasks.HomeSurfaceTracker;
+ import org.chromium.chrome.browser.toolbar.top.Toolbar;
+@@ -105,6 +108,8 @@
+ import org.chromium.chrome.browser.ui.theme.ChromeSemanticColorUtils;
+ import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
+ import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
++import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.bookmarks.BookmarkItem;
+ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+ import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+ import org.chromium.components.browser_ui.util.BrowserControlsVisibilityDelegate;
+@@ -128,7 +133,11 @@
+ import org.chromium.ui.modaldialog.ModalDialogManager;
+ 
+ import java.lang.ref.WeakReference;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Date;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.function.Supplier;
+ 
+ /** Provides functionality when the user interacts with the NTP. */
+@@ -169,6 +178,14 @@
+     private final BottomSheetController mBottomSheetController;
+     private final NewTabPageLayout mNewTabPageLayout;
+     private final NewTabPageCoordinator mNewTabPageCoordinator;
++    private final TabModelSelector mTabModelSelector;
++
++    // Lumo new-tab customization (desktop patches 0050-0052 ported): a
++    // native overlay above the standard NTP, inside a wrapper that becomes
++    // the page view. When customization is switched off the overlay hides
++    // everything except its customize button and the standard NTP shows.
++    private @Nullable FrameLayout mLumoRoot;
++    private @Nullable LumoNtpView mLumoNtpView;
+ 
+     private FeedSurfaceProvider mFeedSurfaceProvider;
+     private @Nullable TabObserver mTabObserver;
+@@ -456,6 +473,7 @@
+         TraceEvent.begin(TAG);
+ 
+         mActivity = activity;
++        mTabModelSelector = tabModelSelector;
+         mActivityTabProvider = activityTabProvider;
+         mActivityLifecycleDispatcher = lifecycleDispatcher;
+         mTab = tab;
+@@ -500,6 +518,7 @@
+                         maybeUpdateCustomBackgroundFromDeviceSync();
+                         mNewTabPageCoordinator.maybeUpdateHomeModules(mIsLoaded);
+                         mNewTabPageCoordinator.onSwitchToForeground();
++                        if (mLumoNtpView != null) mLumoNtpView.refresh();
+                     }
+ 
+                     @Override
+@@ -520,6 +539,7 @@
+                     public void onResumeWithNative() {
+                         maybeUpdateCustomBackgroundFromDeviceSync();
+                         mNewTabPageCoordinator.maybeUpdateHomeModules(mIsLoaded);
++                        if (mLumoNtpView != null) mLumoNtpView.refresh();
+                     }
+ 
+                     @Override
+@@ -572,6 +592,8 @@
+                 tabModelSelector,
+                 moduleRegistrySupplier);
+ 
++        createLumoNtpOverlay(activity, profile);
++
+         View view = getView();
+         view.addOnAttachStateChangeListener(
+                 new View.OnAttachStateChangeListener() {
+@@ -1159,6 +1181,7 @@
+         if (mIsLoaded && !mTab.isHidden()) recordNtpHidden();
+ 
+         mCallbackController.destroy();
++        if (mLumoNtpView != null) mLumoNtpView.destroy();
+ 
+         mNewTabPageCoordinator.destroy();
+         mNewTabPageManager.onDestroy();
+@@ -1264,7 +1287,116 @@
+ 
+     @Override
+     public View getView() {
+-        return mFeedSurfaceProvider.getView();
++        return mLumoRoot != null ? mLumoRoot : mFeedSurfaceProvider.getView();
++    }
++
++    private void createLumoNtpOverlay(Activity activity, Profile profile) {
++        LumoNtpView.Host host =
++                new LumoNtpView.Host() {
++                    @Override
++                    public void openUrl(String url, boolean newTab) {
++                        LoadUrlParams params = new LoadUrlParams(url);
++                        if (newTab) {
++                            mTabModelSelector.openNewTab(
++                                    params, TabLaunchType.FROM_LINK, mTab, mTab.isIncognito());
++                        } else {
++                            mTab.loadUrl(params);
++                        }
++                    }
++
++                    @Override
++                    public List<String[]> bookmarks() {
++                        List<String[]> result = new ArrayList<>();
++                        BookmarkModel model = BookmarkModel.getForProfile(profile);
++                        if (!model.isBookmarkModelLoaded()) {
++                            model.finishLoadingBookmarkModel(
++                                    () -> {
++                                        if (mLumoNtpView != null) mLumoNtpView.refresh();
++                                    });
++                            return result;
++                        }
++                        collectBookmarks(model, model.getMobileFolderId(), result, 0);
++                        if (result.isEmpty()) {
++                            collectBookmarks(model, model.getRootFolderId(), result, 0);
++                        }
++                        return result;
++                    }
++
++                    @Override
++                    public List<String[]> openTabs() {
++                        List<String[]> result = new ArrayList<>();
++                        TabModel model = mTabModelSelector.getCurrentModel();
++                        for (int i = 0; i < model.getCount(); i++) {
++                            Tab tab = model.getTabAt(i);
++                            if (tab == null) continue;
++                            String title = tab.getTitle();
++                            result.add(
++                                    new String[] {
++                                        title == null || title.isEmpty()
++                                                ? tab.getUrl().getSpec()
++                                                : title,
++                                        tab.getUrl().getSpec()
++                                    });
++                        }
++                        return result;
++                    }
++
++                    @Override
++                    public void selectTab(int index) {
++                        TabModel model = mTabModelSelector.getCurrentModel();
++                        if (index >= 0 && index < model.getCount()) {
++                            model.setIndex(index, TabSelectionType.FROM_USER);
++                        }
++                    }
++
++                    @Override
++                    public String recentlyClosedInfo() {
++                        long closedAt = mTabModelSelector.getMostRecentClosureTime();
++                        if (closedAt <= 0 || closedAt == TabModel.INVALID_TIMESTAMP) {
++                            return "";
++                        }
++                        String when =
++                                new SimpleDateFormat("M月d日 HH:mm", Locale.JAPAN)
++                                        .format(new Date(closedAt));
++                        return when + " に閉じたタブがあります";
++                    }
++
++                    @Override
++                    public void restoreRecentlyClosed() {
++                        mTabModelSelector.openMostRecentlyClosedEntry(
++                                mTabModelSelector.getModel(false));
++                    }
++                };
++        mLumoNtpView = new LumoNtpView(activity, host);
++        FrameLayout root = new FrameLayout(activity);
++        root.addView(
++                mFeedSurfaceProvider.getView(),
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT));
++        root.addView(
++                mLumoNtpView,
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT));
++        mLumoRoot = root;
++    }
++
++    private void collectBookmarks(
++            BookmarkModel model, @Nullable BookmarkId folderId, List<String[]> out, int depth) {
++        if (folderId == null || depth > 4 || out.size() >= 8) return;
++        for (BookmarkId childId : model.getChildIds(folderId)) {
++            if (out.size() >= 8) return;
++            BookmarkItem item = model.getBookmarkById(childId);
++            if (item == null) continue;
++            if (item.isFolder()) {
++                collectBookmarks(model, childId, out, depth + 1);
++            } else {
++                String title = item.getTitle();
++                String url = item.getUrl().getSpec();
++                out.add(new String[] {title == null || title.isEmpty() ? url : title, url});
++            }
++        }
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -219,6 +219,7 @@
+ import org.chromium.chrome.browser.new_tab_url.DseNewTabUrlManager;
+ import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
+ import org.chromium.chrome.browser.ntp.NewTabPage;
++import org.chromium.chrome.browser.ntp.LumoNtpView;
+ import org.chromium.chrome.browser.ntp.NewTabPageUma;
+ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator;
+ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinatorFactory;
+@@ -6081,6 +6082,8 @@
+     @Override
+     public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onActivityResult")) {
++            // Lumo new-tab customization: background image picker result.
++            LumoNtpView.onActivityResult(requestCode, resultCode, data);
+             super.onActivityResult(requestCode, resultCode, data);
+         }
+     }
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -886,6 +886,8 @@
+   "java/src/org/chromium/chrome/browser/ntp/IncognitoNewTabPage.java",
+   "java/src/org/chromium/chrome/browser/ntp/IncognitoNewTabPageView.java",
+   "java/src/org/chromium/chrome/browser/ntp/NativePageRootFrameLayout.java",
++  "java/src/org/chromium/chrome/browser/ntp/LumoNtpConfig.java",
++  "java/src/org/chromium/chrome/browser/ntp/LumoNtpView.java",
+   "java/src/org/chromium/chrome/browser/ntp/NewTabPage.java",
+   "java/src/org/chromium/chrome/browser/ntp/NewTabPageCoordinator.java",
+   "java/src/org/chromium/chrome/browser/ntp/NewTabPageCreationState.java",
