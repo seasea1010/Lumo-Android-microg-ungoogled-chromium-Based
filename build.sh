@@ -253,7 +253,7 @@ build_fingerprint() {
   printf '%s\n' "${chromium_version}-${ungoogled_chromium_android_revision}"
   ( cat patches/series; find patches -name '*.patch' -type f | sort | xargs cat ) | sha256sum | cut -d' ' -f1
   cat build.sh .build_config .gclient android_flags.gn android_flags.release.gn \
-      android_flags.debug.gn 2>/dev/null | sha256sum | cut -d' ' -f1
+      android_flags.debug.gn lumo/branding/brand_pass.py 2>/dev/null | sha256sum | cut -d' ' -f1
 }
 
 if [ "$RESUME" = y ]; then
@@ -455,6 +455,14 @@ for _d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
 done
 echo "icons: applied"
 
+# Lumo branding: replace the Chrome/Chromium product-name slot with
+# Lumo in all user-visible strings (GRD messages, every locale's
+# XTB translations re-keyed, Android values XML).  Runs after every
+# patch layer so patch-added strings are covered too, and fails the
+# build if an unprotected product-slot string survives.
+python3 lumo/branding/brand_pass.py src \
+  || { echo "FATAL: Lumo branding pass failed"; exit 1; }
+echo "branding: applied"
 
   ## Configure output folder
   export PATH=$OLD_PATH  # remove depot_tools from PATH
