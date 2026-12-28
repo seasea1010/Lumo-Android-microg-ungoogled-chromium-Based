@@ -1383,15 +1383,7 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
                                      if (permissions[i].equals(storagePermission)
                                              || permissions[i].equals(
                                                      Manifest.permission.READ_MEDIA_IMAGES)
-@@ -789,6 +802,7 @@ public class SelectFileDialog implements
-                 mimeTypes.add(mimeType);
-             }
-         }
-+        if (mimeTypes.size() == 0) return null;
-         return mimeTypes;
-     }
- 
-@@ -1173,6 +1187,10 @@ public class SelectFileDialog implements
+@@ -1173,6 +1186,10 @@ public class SelectFileDialog implements
          return countAcceptTypesFor(superType) == mMimeTypes.size();
      }
  
