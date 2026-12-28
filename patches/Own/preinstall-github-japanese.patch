@@ -1,0 +1,82 @@
+diff --git a/chrome/browser/extensions/preinstalled_extensions.cc b/chrome/browser/extensions/preinstalled_extensions.cc
+index a144796..ef87c86 100644
+--- a/chrome/browser/extensions/preinstalled_extensions.cc
++++ b/chrome/browser/extensions/preinstalled_extensions.cc
+@@ -100,6 +100,36 @@ constexpr char kUblockOriginDevPreinstalledPref[] =
+ constexpr char kUblockOriginDevExtensionId[] =
+     "fkgkibajhfbepljeaefdnfnegdcjomkh";
+ 
++// Lumo: profile pref recording that the bundled GitHub Japanese
++// localization extension (see Provider::SetPrefs) has been installed at
++// least once, so a later user uninstall is respected.
++constexpr char kGitHubJapanesePreinstalledPref[] =
++    "lumo.github_japanese_preinstalled";
++
++// Lumo: extension ID of the GitHub Japanese localization extension,
++// pinned by its signing key.
++constexpr char kGitHubJapaneseExtensionId[] =
++    "hbaibabencgllbiffdbomjkhpjkkdgbo";
++
++// Lumo: self-hosted update manifest for the extension above. The
++// manifest and the signed package it points at are served from the
++// project's Cloudflare Pages site (path github-ja/); until that
++// hosting is switched on the offer below simply retries on each
++// launch and installs by itself once the manifest appears, with no
++// browser rebuild needed. The package itself carries the same
++// update_url, so later updates flow through the standard updater.
++constexpr char kGitHubJapaneseUpdateUrl[] =
++    "https://seasea1010.pages.dev/github-ja/update.xml";
++
++// Lumo: the GitHub Japanese localization extension only makes sense
++// with a Japanese UI, so it is offered only in ja locales. (The uBlock
++// Origin offer above is locale-independent.)
++bool IsJapaneseLocale() {
++  return base::StartsWith(
++      extensions::ExtensionsBrowserClient::Get()->GetApplicationLocale(),
++      "ja", base::CompareCase::INSENSITIVE_ASCII);
++}
++
+ }  // namespace
+ 
+ namespace preinstalled_extensions {
+@@ -108,6 +138,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterIntegerPref(prefs::kPreinstalledExtensionsInstallState,
+                                 kUnknown);
+   registry->RegisterBooleanPref(kUblockOriginDevPreinstalledPref, false);
++  registry->RegisterBooleanPref(kGitHubJapanesePreinstalledPref, false);
+ }
+ 
+ // static
+@@ -314,6 +345,32 @@ void Provider::SetPrefs(base::DictValue prefs) {
+     }
+   }
+ 
++  // Lumo: preinstall the GitHub Japanese localization extension in ja
++  // locales. Unlike uBlock Origin this is a normal, removable
++  // standard extension: it can be disabled and uninstalled freely,
++  // and the pref gate below stops the offer once it has been seen
++  // installed (enabled or disabled), so an uninstall is not undone
++  // on the next launch. Existing profiles are covered too, not just
++  // new ones, because the offer is not gated on
++  // perform_new_installation_. Note the extension translates README /
++  // comment bodies through Google Translate by default (private
++  // repositories excluded); that is controlled by the extension's
++  // own options page, which the Lumo shield hub links to.
++  if (IsJapaneseLocale() &&
++      !profile_->GetPrefs()->GetBoolean(kGitHubJapanesePreinstalledPref)) {
++    if (extensions::ExtensionRegistry::Get(profile_)->GetExtensionById(
++            kGitHubJapaneseExtensionId,
++            extensions::ExtensionRegistry::ENABLED |
++                extensions::ExtensionRegistry::DISABLED)) {
++      profile_->GetPrefs()->SetBoolean(kGitHubJapanesePreinstalledPref,
++                                       true);
++    } else {
++      prefs.SetByDottedPath(
++          std::string(kGitHubJapaneseExtensionId) + ".external_update_url",
++          kGitHubJapaneseUpdateUrl);
++    }
++  }
++
+   ExternalProviderImpl::SetPrefs(std::move(prefs));
+ }
+ 

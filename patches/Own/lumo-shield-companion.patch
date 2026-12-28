@@ -1,0 +1,642 @@
+diff --git a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+index 7206712..c10b138 100644
+--- a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
++++ b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+@@ -43,6 +43,7 @@ bool IsComponentExtensionAllowlisted(const std::string& extension_id) {
+       extension_misc::kAimEligibilityExtensionId,
+       extension_misc::kContextualTasksExtensionId,
+       extension_misc::kGlicExtensionId,
++      extension_misc::kLumoShieldCompanionExtensionId,
+       extension_misc::kInAppPaymentsSupportAppId,
+ #if BUILDFLAG(ENABLE_WEBUI_NTP)
+       extension_misc::kNewTabPageExtensionId,
+@@ -103,6 +104,7 @@ bool IsComponentExtensionAllowlisted(int manifest_resource_id) {
+     case IDR_AIM_ELIGIBILITY_EXTENSION_MANIFEST_JSON:
+     case IDR_CONTEXTUAL_TASKS_EXTENSION_MANIFEST_JSON:
+     case IDR_GLIC_EXTENSION_MANIFEST:
++    case IDR_LUMO_SHIELD_MANIFEST:
+ #if BUILDFLAG(ENABLE_WEBUI_NTP)
+     case IDR_NEW_TAB_PAGE_EXTENSION_MANIFEST_JSON:
+ #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
+diff --git a/chrome/browser/extensions/component_loader.cc b/chrome/browser/extensions/component_loader.cc
+index e88059b..4f1bc8e 100644
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -593,6 +593,16 @@ void ComponentLoader::AddGlicExtension() {
+   }
+ }
+ 
++void ComponentLoader::AddLumoShieldExtension() {
++  // Lumo: shield companion component extension. Provides the shield
++  // popup and settings hub for the bundled uBlock Origin and GitHub
++  // Japanese localization extensions, and is the only sender the
++  // seasea fork of uBlock Origin accepts Lumo integration API
++  // messages from.
++  Add(IDR_LUMO_SHIELD_MANIFEST,
++      base::FilePath(FILE_PATH_LITERAL("lumo_shield")));
++}
++
+ void ComponentLoader::AddContextualTasksExtension() {
+   if (base::FeatureList::IsEnabled(
+           extensions_features::kApiContextualTasksPrivate) ||
+@@ -820,6 +830,7 @@ void ComponentLoader::AddDefaultComponentExtensionsWithBackgroundPages(
+   AddNewTabPageExtension();
+   AddGlicExtension();
+   AddContextualTasksExtension();
++  AddLumoShieldExtension();
+ 
+ // http://crbug.com/41070702
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/extensions/component_loader.h b/chrome/browser/extensions/component_loader.h
+index 448883b..81c0085 100644
+--- a/chrome/browser/extensions/component_loader.h
++++ b/chrome/browser/extensions/component_loader.h
+@@ -240,6 +240,7 @@ class ComponentLoader : public KeyedService {
+   void AddNewTabPageExtension();
+ 
+   void AddGlicExtension();
++  void AddLumoShieldExtension();
+ 
+   void AddContextualTasksExtension();
+ 
+diff --git a/chrome/browser/resources/component_extension_resources.grd b/chrome/browser/resources/component_extension_resources.grd
+index 37f5f7e..f746c53 100644
+--- a/chrome/browser/resources/component_extension_resources.grd
++++ b/chrome/browser/resources/component_extension_resources.grd
+@@ -22,6 +22,18 @@
+       <include name="IDR_READING_MODE_GDOC_HELPER_CONTENT_JS" file="reading_mode_gdocs_helper/content.js" type="BINDATA" />
+       <include name="IDR_READING_MODE_GDOC_HELPER_GDOCS_SCRIPT_JS" file="reading_mode_gdocs_helper/gdocs_script.js" type="BINDATA" />
+ 
++      <!-- Lumo shield companion component extension. -->
++      <include name="IDR_LUMO_SHIELD_MANIFEST" file="lumo_shield/manifest.json" resource_path="lumo_shield/manifest.json" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_BACKGROUND_JS" file="lumo_shield/background.js" resource_path="lumo_shield/background.js" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_SHIELD_JS" file="lumo_shield/shield.js" resource_path="lumo_shield/shield.js" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_POPUP_HTML" file="lumo_shield/popup.html" resource_path="lumo_shield/popup.html" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_POPUP_JS" file="lumo_shield/popup.js" resource_path="lumo_shield/popup.js" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_HUB_HTML" file="lumo_shield/hub.html" resource_path="lumo_shield/hub.html" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_HUB_JS" file="lumo_shield/hub.js" resource_path="lumo_shield/hub.js" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_ICON_16_PNG" file="lumo_shield/icon16.png" resource_path="lumo_shield/icon16.png" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_ICON_48_PNG" file="lumo_shield/icon48.png" resource_path="lumo_shield/icon48.png" type="BINDATA" />
++      <include name="IDR_LUMO_SHIELD_ICON_128_PNG" file="lumo_shield/icon128.png" resource_path="lumo_shield/icon128.png" type="BINDATA" />
++
+       <include name="IDR_GLIC_EXTENSION_MANIFEST" file="glic/extension/manifest.json" resource_path="glic_extension/manifest.json" type="BINDATA" />
+       <include name="IDR_GLIC_EXTENSION_BACKGROUND_JS" file="${root_gen_dir}/chrome/browser/resources/glic/extension/tsc/background.js" use_base_dir="false" resource_path="glic_extension/background.js" type="BINDATA" />
+ 
+diff --git a/chrome/browser/resources/lumo_shield/background.js b/chrome/browser/resources/lumo_shield/background.js
+new file mode 100644
+index 0000000..1ad48eb
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/background.js
+@@ -0,0 +1,40 @@
++// Lumo shield companion service worker: keeps the toolbar badge in
++// sync with the fork's per-tab blocked count. With the development
++// build (no Lumo API) the badge simply stays empty; uBlock Origin's
++// own action badge carries the count in that configuration.
++
++import {callFork} from './shield.js';
++
++async function refreshBadge(tabId) {
++  let text = '';
++  try {
++    const state = await callFork('getState', {tabId});
++    const blocked = state && state.tab && state.tab.blocked;
++    const count = blocked
++      ? Object.values(blocked).reduce((sum, n) => sum + (n || 0), 0)
++      : 0;
++    if (count > 0) {
++      text = count > 999 ? '999+' : String(count);
++    }
++    if (state && state.tab && state.tab.preset &&
++        (state.tab.preset.mode === 'off' ||
++         state.tab.preset.mode === 'paused')) {
++      text = 'off';
++    }
++  } catch (e) {
++    text = '';
++  }
++  try {
++    await chrome.action.setBadgeText({tabId, text});
++  } catch (e) {
++    // Tab may already be gone.
++  }
++}
++
++chrome.tabs.onActivated.addListener(({tabId}) => refreshBadge(tabId));
++chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
++  if (changeInfo.status === 'complete') {
++    refreshBadge(tabId);
++  }
++});
++chrome.action.setBadgeBackgroundColor({color: '#191d49'});
+diff --git a/chrome/browser/resources/lumo_shield/hub.html b/chrome/browser/resources/lumo_shield/hub.html
+new file mode 100644
+index 0000000..c5daf41
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/hub.html
+@@ -0,0 +1,52 @@
++<!doctype html>
++<html lang="ja">
++<head>
++<meta charset="utf-8">
++<title>Lumo 設定ハブ</title>
++<style>
++  body { font-family: system-ui, sans-serif; max-width: 640px;
++         margin: 32px auto; padding: 0 20px; color: #1f2328;
++         line-height: 1.7; }
++  h1 { font-size: 22px; }
++  h2 { font-size: 16px; margin-top: 28px; }
++  button { padding: 6px 14px; border: 1px solid #d1d9e0;
++           background: #f6f8fa; border-radius: 6px; cursor: pointer;
++           font-size: 13px; margin: 2px 4px 2px 0; }
++  button:disabled { opacity: .45; cursor: default; }
++  .note { color: #57606a; font-size: 13px; }
++  #error { color: #b3261e; font-size: 13px; white-space: pre-wrap; }
++</style>
++</head>
++<body>
++<h1>Lumo 設定ハブ</h1>
++<p class="note">標準搭載の拡張機能（広告ブロックと GitHub 日本語化）の
++状態と操作をここにまとめています。</p>
++
++<h2>広告ブロック（uBlock Origin）</h2>
++<div id="ubo-state">読み込み中…</div>
++<div id="ubo-stats"></div>
++<p>
++  <button id="ubo-dashboard">uBlock Origin の設定を開く</button>
++  <button id="ubo-update">フィルタを今すぐ更新</button>
++  <button id="ubo-toggle">有効／無効を切り替え</button>
++</p>
++<p class="note" id="ubo-note"></p>
++
++<h2>GitHub 日本語化</h2>
++<div id="ghja-state">読み込み中…</div>
++<p>
++  <button id="ghja-options">GitHub 日本語化の設定を開く</button>
++  <button id="ghja-toggle">有効／無効を切り替え</button>
++</p>
++<p class="note">README やコメントなどの本文は、既定で Google 翻訳へ
++送信して日本語化します（プライベートリポジトリは既定で対象外）。
++送信したくない場合は上の設定で「本文も Google 翻訳する」を
++外してください。辞書による UI 翻訳はそのまま使えます。
++この拡張機能は通常の標準搭載なので、無効化も削除も自由にできます。</p>
++
++<h2>拡張機能の一覧</h2>
++<p><button id="extensions-page">chrome://extensions を開く</button></p>
++<div id="error"></div>
++<script type="module" src="hub.js"></script>
++</body>
++</html>
+diff --git a/chrome/browser/resources/lumo_shield/hub.js b/chrome/browser/resources/lumo_shield/hub.js
+new file mode 100644
+index 0000000..3268436
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/hub.js
+@@ -0,0 +1,95 @@
++import {
++  DEV_ID, FORK_ID, GITHUB_JA_ID, callFork, extensionInfo, openPage,
++} from './shield.js';
++
++const errorEl = document.getElementById('error');
++
++function describe(info, fallback) {
++  if (!info) return fallback;
++  return `${info.name} ${info.version}（${info.enabled ? '有効' : '無効'}）`;
++}
++
++async function refresh() {
++  const fork = await extensionInfo(FORK_ID);
++  const dev = await extensionInfo(DEV_ID);
++  const ubo = fork || dev;
++  document.getElementById('ubo-state').textContent = fork
++    ? describe(fork, '')
++    : describe(dev, 'uBlock Origin はまだ入っていません');
++  document.getElementById('ubo-dashboard').disabled = !ubo;
++  document.getElementById('ubo-dashboard').onclick = () => {
++    if (ubo) openPage(`chrome-extension://${ubo.id}/dashboard.html`);
++  };
++  const updateBtn = document.getElementById('ubo-update');
++  const statsEl = document.getElementById('ubo-stats');
++  if (fork && fork.enabled) {
++    updateBtn.disabled = false;
++    document.getElementById('ubo-note').textContent = '';
++    try {
++      const stats = await callFork('getStats');
++      statsEl.textContent =
++        `累計ブロック ${stats.blockedCount} 件 ／ 許可 ${stats.allowedCount} 件` +
++        ` ／ フィルタ ${stats.selectedFilterListCount}` +
++        `/${stats.availableFilterListCount} 件選択中` +
++        (stats.badListCount ? ` ／ 取得失敗 ${stats.badListCount} 件` : '') +
++        ` ／ 自動更新 ${stats.autoUpdate ? 'オン' : 'オフ'}`;
++    } catch (e) {
++      statsEl.textContent = `統計を取得できませんでした: ${e.message}`;
++    }
++  } else {
++    updateBtn.disabled = true;
++    statsEl.textContent = '';
++    document.getElementById('ubo-note').textContent =
++      '統計とフィルタ更新は seasea フォーク版の同梱後にここから' +
++      '使えるようになります。今は uBlock Origin の設定画面から' +
++      '更新できます。';
++  }
++  const toggleBtn = document.getElementById('ubo-toggle');
++  toggleBtn.disabled = !ubo;
++  toggleBtn.onclick = async () => {
++    if (!ubo) return;
++    await chrome.management.setEnabled(ubo.id, !ubo.enabled);
++    refresh();
++  };
++
++  const ghja = await extensionInfo(GITHUB_JA_ID);
++  document.getElementById('ghja-state').textContent = describe(
++    ghja,
++    'GitHub 日本語化はまだ入っていません（配信の開始後に自動で入ります）');
++  const ghjaOptions = document.getElementById('ghja-options');
++  ghjaOptions.disabled = !ghja;
++  ghjaOptions.onclick = () => {
++    openPage(`chrome-extension://${GITHUB_JA_ID}/options.html`);
++  };
++  const ghjaToggle = document.getElementById('ghja-toggle');
++  ghjaToggle.disabled = !ghja;
++  ghjaToggle.onclick = async () => {
++    if (!ghja) return;
++    await chrome.management.setEnabled(GITHUB_JA_ID, !ghja.enabled);
++    refresh();
++  };
++}
++
++document.getElementById('ubo-update').onclick = async (event) => {
++  const btn = event.currentTarget;
++  btn.disabled = true;
++  btn.textContent = 'フィルタを更新中…';
++  errorEl.textContent = '';
++  try {
++    const result = await callFork('updateFilters');
++    btn.textContent = result.completed
++      ? `更新完了（${result.updated.length} 件更新、` +
++        `${result.failed.length} 件失敗）`
++      : '更新が時間内に終わりませんでした';
++  } catch (e) {
++    errorEl.textContent = `フィルタ更新に失敗しました: ${e.message}`;
++    btn.textContent = 'フィルタを今すぐ更新';
++  }
++  btn.disabled = false;
++  refresh();
++};
++document.getElementById('extensions-page').onclick = () => {
++  openPage('chrome://extensions/');
++};
++
++refresh();
+diff --git a/chrome/browser/resources/lumo_shield/icon128.png b/chrome/browser/resources/lumo_shield/icon128.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..31f14cfd5238f5881b42a0aac432e094a0f578e8
+GIT binary patch
+literal 990
+zcmeAS@N?(olHy`uVBq!ia0vp^4Is?H1|$#LC7xzrU|#C!;uumf=k1)+h0=xsthe>l
+z7dA5$>DXCw&6n+F{^Xc=f?f2qi1&mQu?(Lp*T26b`@obfIK?xe$MBd$a*tt<jZIyB
+z-#W!f`WIPUKE%E7umA7yw)0F<|C|z5$teATwCeX-&bwXT?zn7y@<Nj0#O9b%$x~wU
+z3#-;^IInCnZnIm|#q+XzjmWQ#Ge%2v);PaV-gI)pvKi+V_McF2&S30X*xxZJ@wd0^
+zuj6l~B%bb;`BfNpdc&KCp-%O`zRqr+Z@=jDj&4ySpW1|_7u;8zEcm4;>m<KW;qdmE
+zttpQ^UMxNzKJnq^Ey53SUVOLNKAA_CB|`L<?fcbw&Y6s5?Em9<LtQo09ojD3Uz8QD
+zq3Ce!f_um$#kCAqo#ZFRwuLa2aMrrGNgiT-A@{38$Eby4fz+=K56OLbwX;3jSp|+W
+zbtE$$*~suHf}v2S!9vVIhFhVJJYh~jh12uh(v_3q4_P&+R`_12n<J)hc)v~fvp4_z
+zUoyCN7l>Cpd|`LSqUNFVf?X^ZU(Z)NASu1rT(Qge^}N!res3A(v41ltp1(YvaUT0S
+z<xltar=8?U;Jl~q{bND`$DXCTS#Dn2?!$1Nxj1s`d~fT9^-b4Pvi^!si)Wnnpta}W
+z;boEzu}y0pIv-NJ@FsOO!>U+?&oA50$~yQqy?N+-Ky-nUW9tXS47LyDEcwD4^_R9C
+z(28B)HCI5x;ri+YUa$8H++y728K7I^QNUU<aY53L2@VV$_ggfK)>yYPxSzbly6H+`
+ziwRT6UanQ!{&8orG*k(N@XJr)WY}qz&U*9ObUy}*ZJxV#ADH+(m0NxiSHYB6A(!*A
+z#-7>^*D4nr-dpb*#i;OpS?#nluRU}bp3Gw3b?5i>CE^T49v2L2G?Wemrg>h-e6f3J
+z4}+-RWz*1Cy2=bkVpwCN|F;G)9f;%H)y~h#+F&cB(ZcV_YVcV@`@ku^1x3FWZeZBp
+z#<cXq!W|3-;Y?dUENo;D5O@0eVPPkO`wrW;bN9ck?l)tavy)2%XpmU<j%N=){{H-`
+zyo6I;s<eT7_2HKyb|xYW*IKXW)?{ck?3}-i>5Sc4S$}&IF@|TY*Gy|N^cd#wuP^?g
+zpuix*zp?s<f>MK|vhsm+|ILS9vMVw^_!kg*h~1F!!Q+Cdhu9q%6J$0;{ZP<q_}RaP
+rVf*sfk6)y}{i(?TXEGnHe~d3h)^SdCyz&>AZy7vY{an^LB{Ts5J<+SM
+
+literal 0
+HcmV?d00001
+
+diff --git a/chrome/browser/resources/lumo_shield/icon16.png b/chrome/browser/resources/lumo_shield/icon16.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..71cd1751096effd4d11e32083bf9d60c2eda7fdc
+GIT binary patch
+literal 190
+zcmeAS@N?(olHy`uVBq!ia0vp^0wB!61|;P_|4#%`t)4E9Ar*6y6BHO!Qf>b~o}8`{
+zdinG5+ksyWSne>feLwG%LgcL8%LZa|%u4-_CL|kk9A!xH{lVjE*1@@+Pw9Yy(Sx6l
+z-}dZql9oJh<-j80qpU}yn&yaYsA8P1c;kp6kAr{ai&+<+ZrsH%J-k4&PuSyB)xY$J
+p!uR(3_Ba|yb#jIrT6ch%fyu?Pf&KG!5uk$@JYD@<);T3K0RY?<NO=GN
+
+literal 0
+HcmV?d00001
+
+diff --git a/chrome/browser/resources/lumo_shield/icon48.png b/chrome/browser/resources/lumo_shield/icon48.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..a95a69c3e02af18bf16622bbac6e417b729f72bd
+GIT binary patch
+literal 385
+zcmV-{0e=38P)<h;3K|Lk000e1NJLTq001xm001xu1^@s6R|5Hm0003<Nkl<Zc%1E-
+z%Mrpb3`7@(CUT%4YT-;3oT-I^IHU|XWroSbvOX)DA>J#oyw8%H7z0CpuIYSvXU0Ed
+z1eHwBuP1d*S}@N_GhjjinC0PxF%QbFX}|`fdN5*ozCSSCuHNBQnBtF7)5W-Cn3Fr&
+zI=EnZ>$wQXx55Bg<I=bYj0?bPx)#p^q6T1_uFau^IcAw@r2)`e1E9ACKyM9z-r5fU
+z>+6v{R}o<A+q(rsX^zstM$7>F9|W%?ALbs&%z`I&6`)lqSxaY;Dg)UNUh{yVgjzSX
+zw*O2$kO8qZ-m-a^o0z#XMa=`GH?b!RtnzaKWc7n5yY37`AQ+{yC{#io2&Q>}&;u3-
+zws~MrpVN{wS;$y@fS3UZBFj9GaLK2+S75#j={-<0$3A1EG;zsf#sO*ULM5$N`&W*q
+fX0^DM9qOqMnxdoee#TWV00000NkvXXu0mjfmkp$Z
+
+literal 0
+HcmV?d00001
+
+diff --git a/chrome/browser/resources/lumo_shield/manifest.json b/chrome/browser/resources/lumo_shield/manifest.json
+new file mode 100644
+index 0000000..2408c44
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/manifest.json
+@@ -0,0 +1,30 @@
++{
++  "name": "Lumo シールド",
++  "version": "1.0",
++  "manifest_version": 3,
++  "description": "uBlock Origin と GitHub 日本語化の状態・操作をまとめる Lumo 標準搭載のコンパニオン拡張機能です。",
++  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2VDEyLfArpSaoIFyZ2/bz/+ip2w3XBSxRUZW+jcZu6jW5Bl11U4++2mnpx54yQoW9OFSGZqBuRvyENmXABIg6lbsbMa4HtQndFX+hBIEkoS9q0a9yZQAuN5vb5Occn9LELysvdvKHwDzvia6NKKaOihHzyJzQlK1HBxq8QuNKQvvkrsokjoXgrSKlZKaCBHmOcEovomvw+Dq9mlWvaeLtMfb3Jc/4c23rUvyAzvKLtz7lImOHf8sndPNK7EPIUAfgQmjrOkXbe/g1XkK2qlVFwAXioHKPuJK6RojQ5hK2dWQn9giOMdiJRSPpIMCn0GdIDZ3ADNLWpnQB/mPwCxteQIDAQAB",
++  "background": {
++    "service_worker": "background.js",
++    "type": "module"
++  },
++  "action": {
++    "default_popup": "popup.html",
++    "default_title": "Lumo シールド",
++    "default_icon": {
++      "16": "icon16.png",
++      "48": "icon48.png",
++      "128": "icon128.png"
++    }
++  },
++  "options_page": "hub.html",
++  "icons": {
++    "16": "icon16.png",
++    "48": "icon48.png",
++    "128": "icon128.png"
++  },
++  "permissions": [
++    "tabs",
++    "management"
++  ]
++}
+diff --git a/chrome/browser/resources/lumo_shield/popup.html b/chrome/browser/resources/lumo_shield/popup.html
+new file mode 100644
+index 0000000..333d095
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/popup.html
+@@ -0,0 +1,43 @@
++<!doctype html>
++<html lang="ja">
++<head>
++<meta charset="utf-8">
++<title>Lumo シールド</title>
++<style>
++  body { font-family: system-ui, sans-serif; width: 320px; margin: 0;
++         padding: 14px 16px; color: #1f2328; line-height: 1.6; }
++  h1 { font-size: 16px; margin: 0 0 2px; }
++  #host { color: #57606a; font-size: 13px; word-break: break-all; }
++  #state { margin: 10px 0; font-size: 14px; }
++  .row { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
++  button { padding: 6px 12px; border: 1px solid #d1d9e0; background: #f6f8fa;
++           border-radius: 6px; cursor: pointer; font-size: 13px; }
++  button[aria-pressed="true"] { background: #191d49; color: #fff;
++           border-color: #191d49; }
++  button:disabled { opacity: .45; cursor: default; }
++  #note { color: #57606a; font-size: 12px; margin-top: 10px; }
++  #error { color: #b3261e; font-size: 12px; white-space: pre-wrap; }
++</style>
++</head>
++<body>
++<h1>Lumo シールド</h1>
++<div id="host">読み込み中…</div>
++<div id="state"></div>
++<div class="row" id="presets">
++  <button data-mode="strict">厳しめ</button>
++  <button data-mode="normal">普通</button>
++  <button data-mode="off">オフ</button>
++</div>
++<div class="row">
++  <button id="pause">10分一時停止</button>
++  <button id="reload">ページを再読み込み</button>
++</div>
++<div class="row">
++  <button id="dashboard">uBlock Origin の設定</button>
++  <button id="hub">Lumo 設定ハブ</button>
++</div>
++<div id="error"></div>
++<div id="note"></div>
++<script type="module" src="popup.js"></script>
++</body>
++</html>
+diff --git a/chrome/browser/resources/lumo_shield/popup.js b/chrome/browser/resources/lumo_shield/popup.js
+new file mode 100644
+index 0000000..e8fdf90
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/popup.js
+@@ -0,0 +1,113 @@
++import {
++  DEV_ID, FORK_ID, MODE_LABELS, activeTab, callFork, extensionInfo,
++  hostnameOf, openPage,
++} from './shield.js';
++
++const hostEl = document.getElementById('host');
++const stateEl = document.getElementById('state');
++const noteEl = document.getElementById('note');
++const errorEl = document.getElementById('error');
++const pauseBtn = document.getElementById('pause');
++const presetBtns = [...document.querySelectorAll('#presets button')];
++
++let tab = null;
++let hostname = null;
++let forkReady = false;
++let currentMode = null;
++
++function setControlsEnabled(enabled) {
++  for (const btn of presetBtns) btn.disabled = !enabled;
++  pauseBtn.disabled = !enabled;
++}
++
++async function refresh() {
++  tab = await activeTab();
++  hostname = tab ? hostnameOf(tab.url || '') : null;
++  hostEl.textContent = hostname || 'このページでは使えません';
++  const fork = await extensionInfo(FORK_ID);
++  const dev = await extensionInfo(DEV_ID);
++  document.getElementById('dashboard').onclick = () => {
++    const id = fork ? FORK_ID : DEV_ID;
++    openPage(`chrome-extension://${id}/dashboard.html`);
++  };
++  if (!fork || !fork.enabled) {
++    forkReady = false;
++    setControlsEnabled(false);
++    stateEl.textContent = dev && dev.enabled
++      ? `uBlock Origin（開発版 ${dev.version}）が動作中`
++      : 'uBlock Origin が有効になっていません';
++    noteEl.textContent =
++      'サイト別プリセット・10分一時停止・統計は、seasea フォーク版の' +
++      '同梱後にここから使えるようになります。今は uBlock Origin の' +
++      'ポップアップと設定画面から操作できます。';
++    return;
++  }
++  try {
++    const args = {};
++    if (tab && Number.isInteger(tab.id)) args.tabId = tab.id;
++    else if (hostname) args.hostname = hostname;
++    const state = await callFork('getState', args);
++    forkReady = true;
++    const tabState = state.tab;
++    currentMode = tabState && tabState.preset ? tabState.preset.mode : null;
++    const blocked = tabState && tabState.blocked
++      ? Object.values(tabState.blocked).reduce((s, n) => s + (n || 0), 0)
++      : null;
++    stateEl.textContent =
++      `状態: ${MODE_LABELS[currentMode] || '普通'}` +
++      (blocked !== null ? ` ／ このページで ${blocked} 件ブロック` : '') +
++      (tabState && tabState.preset && tabState.preset.pauseUntil
++        ? `（${new Date(tabState.preset.pauseUntil)
++             .toLocaleTimeString('ja-JP')} まで）`
++        : '');
++    for (const btn of presetBtns) {
++      btn.setAttribute('aria-pressed',
++                       String(btn.dataset.mode === currentMode));
++    }
++    pauseBtn.textContent =
++      currentMode === 'paused' ? '一時停止をやめる' : '10分一時停止';
++    setControlsEnabled(!!hostname);
++    noteEl.textContent = hostname
++      ? 'プリセットと一時停止はサブドメインにも効きます。' +
++        '反映にはページの再読み込みが必要です。'
++      : '';
++  } catch (e) {
++    forkReady = false;
++    setControlsEnabled(false);
++    errorEl.textContent = `状態を取得できませんでした: ${e.message}`;
++  }
++}
++
++async function act(fn) {
++  errorEl.textContent = '';
++  try {
++    await fn();
++    await refresh();
++  } catch (e) {
++    errorEl.textContent = `失敗しました: ${e.message}`;
++  }
++}
++
++for (const btn of presetBtns) {
++  btn.onclick = () => {
++    if (!forkReady || !hostname) return;
++    act(() => callFork('setPreset', {hostname, mode: btn.dataset.mode}));
++  };
++}
++pauseBtn.onclick = () => {
++  if (!forkReady || !hostname) return;
++  act(() => callFork('pauseSite', {
++    hostname,
++    action: currentMode === 'paused' ? 'cancel' : 'start',
++  }));
++};
++document.getElementById('reload').onclick = async () => {
++  if (tab) await chrome.tabs.reload(tab.id);
++  window.close();
++};
++document.getElementById('hub').onclick = () => {
++  chrome.runtime.openOptionsPage();
++  window.close();
++};
++
++refresh();
+diff --git a/chrome/browser/resources/lumo_shield/shield.js b/chrome/browser/resources/lumo_shield/shield.js
+new file mode 100644
+index 0000000..371d1e8
+--- /dev/null
++++ b/chrome/browser/resources/lumo_shield/shield.js
+@@ -0,0 +1,67 @@
++// Lumo shield companion: shared client for the Lumo integration API
++// exposed by the seasea fork of uBlock Origin over external messaging.
++// This companion extension is the only sender the fork accepts; its ID
++// is pinned by the "key" field in manifest.json.
++//
++// When the fork is not installed (the current Android bundle ships
++// gorhill's uBlock Origin development build instead), API calls fail
++// and the UI falls back to what is possible with the development
++// build: state from chrome.management and links into its dashboard.
++// Presets, pause, trusted-site toggling, statistics and filter
++// updates light up by themselves once the fork is bundled.
++
++export const FORK_ID = 'adkcpepijgjdmemhpfbbgdekbndkncdi';
++export const DEV_ID = 'fkgkibajhfbepljeaefdnfnegdcjomkh';
++export const GITHUB_JA_ID = 'hbaibabencgllbiffdbomjkhpjkkdgbo';
++
++export async function callFork(what, args = {}) {
++  const response = await chrome.runtime.sendMessage(FORK_ID, {
++    what,
++    apiVersion: 1,
++    ...args,
++  });
++  if (!response || response.ok !== true) {
++    const message = response && response.error
++      ? `${response.error.code}: ${response.error.message}`
++      : 'no response';
++    throw new Error(message);
++  }
++  return response.result;
++}
++
++export async function extensionInfo(id) {
++  try {
++    return await chrome.management.get(id);
++  } catch (e) {
++    return null;
++  }
++}
++
++export async function activeTab() {
++  const tabs = await chrome.tabs.query({active: true, currentWindow: true});
++  return tabs && tabs[0] ? tabs[0] : null;
++}
++
++export function hostnameOf(url) {
++  try {
++    const parsed = new URL(url);
++    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
++      return null;
++    }
++    return parsed.hostname;
++  } catch (e) {
++    return null;
++  }
++}
++
++export function openPage(url) {
++  chrome.tabs.create({url});
++  window.close();
++}
++
++export const MODE_LABELS = {
++  strict: '厳しめ',
++  normal: '普通',
++  off: 'オフ（信頼済みサイト）',
++  paused: '一時停止中',
++};
+diff --git a/chrome/common/extensions/extension_constants.h b/chrome/common/extensions/extension_constants.h
+index 2520cf5..49d4cc2 100644
+--- a/chrome/common/extensions/extension_constants.h
++++ b/chrome/common/extensions/extension_constants.h
+@@ -57,6 +57,13 @@ inline constexpr char kKeyboardExtensionId[] =
+ // The extension id of the Gemini transition extension.
+ inline constexpr char kGlicExtensionId[] = "admccjkmockfdflocgggjfgdacdodkdf";
+ 
++// The extension id of the Lumo shield companion component extension.
++// Pinned by the "key" field in its manifest; the seasea fork of
++// uBlock Origin accepts Lumo integration API messages from this ID
++// only, so it must never change.
++inline constexpr char kLumoShieldCompanionExtensionId[] =
++    "mnjjemapfbdclbaicbfmiklhjmpmglmj";
++
+ // The public key of the Gemini transition extension.
+ inline constexpr char kGlicPublicKey[] =
+     "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDZI0bgiASzP89xOCIcg2Ej0S4/"

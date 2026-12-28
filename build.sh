@@ -429,6 +429,16 @@ grep -q 'CHROME_WEBSTORE_URL = "https://chromewebstore.google.com/"' \
   src/components/embedder_support/android/java/src/org/chromium/components/embedder_support/util/UrlConstants.java \
   || { echo "FATAL: Java-side webstore URL still domain-substituted (domain_sub_2.list not filtered?)"; exit 1; }
 echo "extensions: layer verified"
+grep -q "hbaibabencgllbiffdbomjkhpjkkdgbo" \
+  src/chrome/browser/extensions/preinstalled_extensions.cc \
+  || { echo "FATAL: GitHub Japanese preinstall missing"; exit 1; }
+grep -q "AddLumoShieldExtension" \
+  src/chrome/browser/extensions/component_loader.cc \
+  && grep -q "mnjjemapfbdclbaicbfmiklhjmpmglmj" \
+       src/chrome/common/extensions/extension_constants.h \
+  && [ -f src/chrome/browser/resources/lumo_shield/manifest.json ] \
+  || { echo "FATAL: Lumo shield companion missing"; exit 1; }
+echo "lumo shield + github-ja: layer verified"
 grep -rq "translate.googleapis.com" src/components/translate src/chrome/browser/translate \
   || { echo "FATAL: translate endpoint still domain-substituted"; exit 1; }
 echo "translate: layer verified"
