@@ -101,12 +101,31 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # Plain bash instead of actions/download-artifact: a failed
+      # action step leaves an error annotation on the run even under
+      # continue-on-error, and this best-effort job must stay
+      # annotation-free. Failures land in the step summary instead.
       - name: Download release artifact (arm64)
         if: ${{ steps.gate.outputs.enabled == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: release-arm64
-          path: rel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          mkdir -p rel
+          AID=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=release-arm64" \
+              | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)['artifacts'] if not x.get('expired')]; a.sort(key=lambda x: x['created_at'], reverse=True); print(a[0]['id'] if a else '')")
+          if [ -n "$AID" ]; then
+            curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+                -o rel/release-arm64.zip \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${AID}/zip" \
+              && unzip -o -q rel/release-arm64.zip -d rel
+          fi
+          if [ ! -f rel/ChromePublic_arm64.apk ]; then
+            echo "Lumo-Releases publish: release-arm64 artifact could not be downloaded; skipping." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
 
       - name: Publish release to Lumo-Releases
         if: ${{ steps.gate.outputs.enabled == 'true' }}
@@ -114,6 +133,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LUMO_RELEASES_TOKEN }}
         run: |
+          # Swallow failures into the step summary: an unhandled
+          # non-zero exit would leave an error annotation on an
+          # otherwise successful run (continue-on-error does not
+          # suppress annotations).
+          set +e
+          (
           set -e
           TAG="android-build-${GITHUB_RUN_NUMBER}"
           # Prefer attaching the APK itself. The release-arm64
@@ -151,6 +176,13 @@ jobs:
               --notes "$NOTES"
           fi
           echo "Published $TAG to seasea1010/Lumo-Releases (asset: $ASSET, sha256: $SHA256)."
+          )
+          _rc=$?
+          if [ "$_rc" -ne 0 ]; then
+            echo "Lumo-Releases publish failed (exit $_rc); the build itself succeeded and the APK remains in the release-arm64 artifact. See this job's log." >> "$GITHUB_STEP_SUMMARY"
+            echo "Lumo-Releases publish failed (exit $_rc); see step summary."
+          fi
+          exit 0
 
   notify-failure:
     name: Notify build failure
