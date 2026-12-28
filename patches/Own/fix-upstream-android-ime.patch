@@ -1,0 +1,305 @@
+subject: Fix upstream Android IME/autocomplete bugs (2026-12-29 audit)
+
+Omnibox autocomplete suffix no longer leaks to IMEs via the TextAttribute
+InputConnection variants, visible-password fields keep learning suppression
+(including decimal inputmode), autocomplete=off keeps NO_SUGGESTIONS for
+URL/email editors, single-line inputs stay single-line, settings search
+keeps dakuten distinct, and ElideString never splits surrogate pairs.
+Note: the NO_SUGGESTIONS widening needs Gboard on-device confirmation.
+---
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/AutocompleteInputConnection.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/AutocompleteInputConnection.java
+index 3d34a32..1cec368 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/AutocompleteInputConnection.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/AutocompleteInputConnection.java
+@@ -4,6 +4,7 @@
+ 
+ package org.chromium.chrome.browser.omnibox;
+ 
++import android.os.Build;
+ import android.os.Bundle;
+ import android.text.Editable;
+ import android.view.KeyEvent;
+@@ -15,7 +16,10 @@ import android.view.inputmethod.ExtractedText;
+ import android.view.inputmethod.ExtractedTextRequest;
+ import android.view.inputmethod.InputConnectionWrapper;
+ import android.view.inputmethod.InputContentInfo;
++import android.view.inputmethod.SurroundingText;
++import android.view.inputmethod.TextAttribute;
+ 
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.Log;
+@@ -351,6 +355,55 @@ class AutocompleteInputConnection extends InputConnectionWrapper {
+         return retVal;
+     }
+ 
++    // The TextAttribute variants, replaceText() and getSurroundingText() must go
++    // through onBegin/onEndImeCommand() like every other IME command. The
++    // InputConnectionWrapper defaults forward straight to the EditText, which
++    // would leave the inline-autocomplete suffix in the Editable: IMEs would
++    // then read the suggestion as user text (getSurroundingText) or edit around
++    // it (commitText/replaceText), corrupting the autocomplete state.
++    @Override
++    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
++    public boolean commitText(CharSequence text, int newCursorPosition, TextAttribute attribute) {
++        if (DEBUG) Log.i(TAG, "commitText(attribute): " + text);
++        onBeginImeCommand();
++        boolean retVal = super.commitText(text, newCursorPosition, attribute);
++        onEndImeCommand();
++        return retVal;
++    }
++
++    @Override
++    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
++    public boolean setComposingText(
++            CharSequence text, int newCursorPosition, TextAttribute attribute) {
++        if (DEBUG) Log.i(TAG, "setComposingText(attribute): " + text);
++        onBeginImeCommand();
++        boolean retVal = super.setComposingText(text, newCursorPosition, attribute);
++        onEndImeCommand();
++        return retVal;
++    }
++
++    @Override
++    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
++    public boolean replaceText(
++            int start, int end, CharSequence text, int newCursorPosition, TextAttribute attribute) {
++        if (DEBUG) Log.i(TAG, "replaceText [%d,%d]: %s", start, end, text);
++        onBeginImeCommand();
++        boolean retVal = super.replaceText(start, end, text, newCursorPosition, attribute);
++        onEndImeCommand();
++        return retVal;
++    }
++
++    @Override
++    @RequiresApi(Build.VERSION_CODES.S)
++    public @Nullable SurroundingText getSurroundingText(
++            int beforeLength, int afterLength, int flags) {
++        if (DEBUG) Log.i(TAG, "getSurroundingText");
++        onBeginImeCommand();
++        SurroundingText retVal = super.getSurroundingText(beforeLength, afterLength, flags);
++        onEndImeCommand();
++        return retVal;
++    }
++
+     @Override
+     public boolean finishComposingText() {
+         if (DEBUG) Log.i(TAG, "finishComposingText");
+diff --git a/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java b/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
+index 5120c4d..73b2538 100644
+--- a/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
++++ b/components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java
+@@ -49,8 +49,12 @@ public class SettingsIndexData {
+     public static final int PARTIAL_SUMMARY_MATCH = 3;
+     public static final int PARTIAL_KEYWORD_MATCH = 2;
+ 
+-    // Regular expression to remove diacritics.
+-    private static final Pattern STRIP_ACCENTS_PATTERN = Pattern.compile("\\p{M}");
++    // Regular expression to remove diacritics. The Japanese combining dakuten
++    // (U+3099) and handakuten (U+309A) are excluded: they are not optional
++    // accents but change the kana itself (e.g. \u30ab vs \u30ac, \u30cf vs
++    // \u30d1), so stripping them would conflate distinct settings titles.
++    private static final Pattern STRIP_ACCENTS_PATTERN =
++            Pattern.compile("[\\p{M}&&[^\\u3099\\u309A]]");
+ 
+     private final Map<String, Entry> mEntries = new LinkedHashMap<>();
+     // Map from a child fragment's class name to the list of preference keys that can link to it.
+@@ -96,8 +100,12 @@ public class SettingsIndexData {
+     private static @Nullable String normalizeString(@Nullable String input) {
+         if (input == null) return null;
+ 
+-        // 1. Decompose characters into base letters and combining accent marks.
+-        String decomposed = Normalizer.normalize(input, Normalizer.Form.NFD);
++        // 1. Fold compatibility variants (halfwidth katakana, fullwidth Latin)
++        // and decompose characters into base letters and combining marks.
++        String decomposed =
++                Normalizer.normalize(
++                        Normalizer.normalize(input, Normalizer.Form.NFKC),
++                        Normalizer.Form.NFD);
+         // 2. Remove the combining accent marks using a regular expression.
+         String stripped = STRIP_ACCENTS_PATTERN.matcher(decomposed).replaceAll("");
+         // 3. Convert to lowercase for case-insensitive matching.
+diff --git a/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java b/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java
+index 9621c6e..ddc25d3 100644
+--- a/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java
++++ b/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java
+@@ -122,12 +122,22 @@ public class ImeUtils {
+                 case WebTextInputMode.DECIMAL:
+                     outAttrs.inputType =
+                             InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
++                    if (inputType == TextInputType.PASSWORD
++                            || (inputFlags & WebTextInputFlags.HAS_BEEN_PASSWORD_FIELD) != 0) {
++                        outAttrs.inputType |= InputType.TYPE_NUMBER_VARIATION_PASSWORD;
++                    }
+                     break;
+                 case WebTextInputMode.DEFAULT:
+                 case WebTextInputMode.TEXT:
+                 case WebTextInputMode.SEARCH:
+                 default:
+-                    outAttrs.inputType |= EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
++                    // inputmode="text"/"search" on a single-line <input> must not turn it
++                    // into a multi-line editor: that replaces the Go/Next/Search action
++                    // with a newline key and lets IMEs compose across lines.
++                    if (inputType == TextInputType.TEXT_AREA
++                            || inputType == TextInputType.CONTENT_EDITABLE) {
++                        outAttrs.inputType |= EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
++                    }
+                     if ((inputFlags & WebTextInputFlags.AUTOCORRECT_OFF) == 0) {
+                         outAttrs.inputType |= EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT;
+                     }
+@@ -147,7 +157,11 @@ public class ImeUtils {
+         // type. This is not using AutocapitalizeNone because Android does not autocapitalize by
+         // default and there is no way to express no capitalization.
+         // Autocapitalize is meant as a hint to the virtual keyboard.
+-        if ((inputFlags & WebTextInputFlags.AUTOCAPITALIZE_CHARACTERS) != 0) {
++        // The TYPE_TEXT_FLAG_CAP_* bits alias TYPE_NUMBER_FLAG_SIGNED/DECIMAL, so
++        // only apply them to text-class editors.
++        if ((outAttrs.inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) {
++            // No autocapitalization flags for number/phone editors.
++        } else if ((inputFlags & WebTextInputFlags.AUTOCAPITALIZE_CHARACTERS) != 0) {
+             outAttrs.inputType |= InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS;
+         } else if ((inputFlags & WebTextInputFlags.AUTOCAPITALIZE_WORDS) != 0) {
+             outAttrs.inputType |= InputType.TYPE_TEXT_FLAG_CAP_WORDS;
+@@ -155,11 +169,18 @@ public class ImeUtils {
+             outAttrs.inputType |= InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+         }
+ 
+-        if ((inputFlags & WebTextInputFlags.HAS_BEEN_PASSWORD_FIELD) != 0
+-                && (outAttrs.inputType & InputType.TYPE_NUMBER_VARIATION_PASSWORD) == 0) {
++        boolean isNumberPassword =
++                (outAttrs.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
++                        && (outAttrs.inputType & InputType.TYPE_MASK_VARIATION)
++                                == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
++        if ((inputFlags & WebTextInputFlags.HAS_BEEN_PASSWORD_FIELD) != 0 && !isNumberPassword) {
+             // When input password is visible to user, Blink will send inputType as
+             // TextInputType.TEXT, When it is changed back to non-visible password,
+             // inputType is TextInputType.PASSWORD.
++            // Note: testing only the TYPE_NUMBER_VARIATION_PASSWORD bit is wrong, as
++            // TYPE_TEXT_VARIATION_URI/WEB_EMAIL_ADDRESS share that bit and would skip
++            // this block, leaving a visible-password field with a URI/email keyboard
++            // that may offer suggestions and personalized learning.
+             if (inputType == TextInputType.TEXT) {
+                 outAttrs.inputType =
+                         InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+@@ -169,6 +190,24 @@ public class ImeUtils {
+             }
+         }
+ 
++        // Re-apply flags that the inputType assignments above overwrote. In
++        // particular autocomplete="off" must keep TYPE_TEXT_FLAG_NO_SUGGESTIONS
++        // for URL/email editors too, not only plain text.
++        if ((inputFlags & WebTextInputFlags.AUTOCOMPLETE_OFF) != 0
++                && (outAttrs.inputType & InputType.TYPE_MASK_CLASS)
++                        == InputType.TYPE_CLASS_TEXT) {
++            outAttrs.inputType |= EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
++        }
++        int variation = outAttrs.inputType & InputType.TYPE_MASK_VARIATION;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
++                && (outAttrs.inputType & InputType.TYPE_MASK_CLASS)
++                        == InputType.TYPE_CLASS_TEXT
++                && variation != InputType.TYPE_TEXT_VARIATION_PASSWORD
++                && variation != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
++                && variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) {
++            outAttrs.inputType |= EditorInfo.TYPE_TEXT_FLAG_ENABLE_TEXT_SUGGESTION_SELECTED;
++        }
++
+         outAttrs.initialSelStart = initialSelStart;
+         outAttrs.initialSelEnd = initialSelEnd;
+         // Note: Android's internal implementation trims the text up to 2048 chars before
+@@ -186,7 +225,8 @@ public class ImeUtils {
+             boolean isMultiLineInput) {
+         int imeAction = 0;
+         if (inputAction == TextInputAction.DEFAULT) {
+-            if (inputMode == WebTextInputMode.DEFAULT && inputType == TextInputType.SEARCH) {
++            if ((inputMode == WebTextInputMode.DEFAULT && inputType == TextInputType.SEARCH)
++                    || inputMode == WebTextInputMode.SEARCH) {
+                 imeAction |= EditorInfo.IME_ACTION_SEARCH;
+             } else if (isMultiLineInput) {
+                 // For textarea that sends you to another webpage on enter key press using
+diff --git a/ui/gfx/text_elider.cc b/ui/gfx/text_elider.cc
+index 4253451..e77ab74 100644
+--- a/ui/gfx/text_elider.cc
++++ b/ui/gfx/text_elider.cc
+@@ -298,29 +298,53 @@ bool ElideString(std::u16string_view input,
+     return false;
+   }
+ 
++  // Never split a surrogate pair (emoji, non-BMP kanji, ...): a lone surrogate
++  // renders as U+FFFD and, for callers that use the result as a value (e.g. a
++  // JavaScript prompt() default), corrupts the text. Shrink the kept prefix /
++  // suffix by one code unit instead.
++  auto is_high_surrogate = [](char16_t c) { return c >= 0xD800 && c <= 0xDBFF; };
++  auto is_low_surrogate = [](char16_t c) { return c >= 0xDC00 && c <= 0xDFFF; };
++  auto prefix_len = [&](size_t len) {
++    if (len > 0 && len < input.length() && is_high_surrogate(input[len - 1]) &&
++        is_low_surrogate(input[len])) {
++      return len - 1;
++    }
++    return len;
++  };
++  auto suffix_start = [&](size_t start) {
++    if (start > 0 && start < input.length() &&
++        is_high_surrogate(input[start - 1]) && is_low_surrogate(input[start])) {
++      return start + 1;
++    }
++    return start;
++  };
++
+   switch (max_len) {
+     case 0:
+       output->clear();
+       break;
+     case 1:
+-      output->assign(input.substr(0, 1));
++      output->assign(input.substr(0, prefix_len(1)));
+       break;
+     case 2:
+-      output->assign(input.substr(0, 2));
++      output->assign(input.substr(0, prefix_len(2)));
+       break;
+     case 3:
+       output->assign(base::StrCat(
+-          {input.substr(0, 1), u".", input.substr(input.length() - 1)}));
++          {input.substr(0, prefix_len(1)), u".",
++           input.substr(suffix_start(input.length() - 1))}));
+       break;
+     case 4:
+       output->assign(base::StrCat(
+-          {input.substr(0, 1), u"..", input.substr(input.length() - 1)}));
++          {input.substr(0, prefix_len(1)), u"..",
++           input.substr(suffix_start(input.length() - 1))}));
+       break;
+     default: {
+       size_t rstr_len = (max_len - 3) / 2;
+       size_t lstr_len = rstr_len + ((max_len - 3) % 2);
+-      output->assign(base::StrCat({input.substr(0, lstr_len), u"...",
+-                                   input.substr(input.length() - rstr_len)}));
++      output->assign(base::StrCat(
++          {input.substr(0, prefix_len(lstr_len)), u"...",
++           input.substr(suffix_start(input.length() - rstr_len))}));
+       break;
+     }
+   }
+diff --git a/ui/gfx/text_elider_unittest.cc b/ui/gfx/text_elider_unittest.cc
+index eb1ca7a..4a43f2c 100644
+--- a/ui/gfx/text_elider_unittest.cc
++++ b/ui/gfx/text_elider_unittest.cc
+@@ -651,6 +651,17 @@ TEST(TextEliderTest, ElideString) {
+   }
+ }
+ 
++TEST(TextEliderTest, ElideStringDoesNotSplitSurrogatePairs) {
++  std::u16string output;
++  // U+1F600 is a surrogate pair; the elision boundary must not split it.
++  EXPECT_TRUE(ElideString(u"ab\U0001F600cdefghij", 8, &output));
++  EXPECT_EQ(u"ab...ij", output);
++  EXPECT_TRUE(ElideString(u"abcdefgh\U0001F600ij", 8, &output));
++  EXPECT_EQ(u"abc...ij", output);
++  EXPECT_TRUE(ElideString(u"\U0001F600bcdef", 1, &output));
++  EXPECT_EQ(u"", output);
++}
++
+ TEST(TextEliderTest, ElideRectangleText) {
+   const FontList font_list;
+   const int line_height = font_list.GetHeight();
