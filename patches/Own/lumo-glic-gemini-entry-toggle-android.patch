@@ -1,0 +1,130 @@
+subject: Lumo Android: Glic/Gemini entry toggle (desktop patch 0006, inverted)
+
+Desktop Lumo patch 0006 removes the "Open Gemini" menu item by
+default and restores it from Labs (kLumoGlicMenu, off by default).
+Android already goes further: Own/disable-gemini-by-default removes
+the Glic field-trial enables and drops IS_ANDROID from kGlic's
+enabled-by-default platforms, so there is no Gemini entry at all
+and no way back. This patch adds the way back, default off:
+
+- New feature kLumoGlicMenu (disabled by default, same name as
+  desktop) in chrome/common/chrome_features.{cc,h}.
+- chrome://flags entry "lumo-glic-menu" (kOsAndroid) toggling it.
+  The Labs hub can surface the same flag id.
+- In ChromeBrowserFieldTrials::RegisterFeatureOverrides (Android
+  block, all form factors): when the flags UI has written
+  LumoGlicMenu into --enable-features, re-enable exactly the
+  features disable-gemini-by-default removed (kGlic, kGlicActor,
+  kGlicAndroidSidePanel, kGlicRollout, glic::kContextualCueing)
+  plus kEnableAndroidSidePanel. The command line is checked
+  directly because feature overrides are registered before the
+  FeatureList state can be queried for the toggle itself.
+- Thorium disable-ai-entrypoints-by-default prefs that apply on
+  Android: kGlicPinnedToTabstrip registered default off and
+  kShowAiModeOmniboxButton registered default off. (Its Lens
+  overlay hunk is already disabled-by-default on Android upstream,
+  and the omnibox_next composebox hunk is desktop-only.)
+
+Default state is unchanged: no Gemini/Glic entry until the user
+turns lumo-glic-menu on in chrome://flags and relaunches.
+---
+diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
+--- a/chrome/common/chrome_features.cc
++++ b/chrome/common/chrome_features.cc
+@@ -546,6 +546,13 @@ BASE_FEATURE(kGlic,
+ #endif
+ );
+ 
++// Lumo: restores the Gemini/Glic entry points that Lumo Android
++// removes by default (Own/disable-gemini-by-default). Disabled by
++// default; enabling it in chrome://flags (lumo-glic-menu) makes
++// ChromeBrowserFieldTrials re-enable the Glic features. Same name
++// as the desktop Lumo Labs experiment (desktop patch 0006).
++BASE_FEATURE(kLumoGlicMenu, base::FEATURE_DISABLED_BY_DEFAULT);
++
+ BASE_FEATURE(kGlicBackgroundActuation, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kGlicSupportLinks, base::FEATURE_ENABLED_BY_DEFAULT);
+diff --git a/chrome/common/chrome_features.h b/chrome/common/chrome_features.h
+--- a/chrome/common/chrome_features.h
++++ b/chrome/common/chrome_features.h
+@@ -382,4 +382,8 @@ COMPONENT_EXPORT(CHROME_FEATURES) BASE_DECLARE_FEATURE(kGlic);
+ 
++// Lumo: restores the Gemini/Glic entry points removed by default on
++// Android. See chrome_features.cc and desktop patch 0006.
++COMPONENT_EXPORT(CHROME_FEATURES) BASE_DECLARE_FEATURE(kLumoGlicMenu);
++
+ COMPONENT_EXPORT(CHROME_FEATURES)
+ BASE_DECLARE_FEATURE(kGlicBackgroundActuation);
+ 
+diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -377,6 +377,30 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+ #endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+   // Desktop-first features which are past incubation should either end up here,
+   // or to a finch trial that enables it for all form factors.
++
++  // Lumo Android: Gemini/Glic entry toggle (desktop patch 0006,
++  // inverted). Own/disable-gemini-by-default removed the Glic
++  // enables below and kGlic is disabled by default on Android.
++  // When the user turns on the lumo-glic-menu flag, the flags UI
++  // writes LumoGlicMenu into --enable-features; detect that here
++  // (the FeatureList cannot be queried for the toggle yet) and
++  // re-enable exactly what was removed. Default off: without the
++  // flag nothing changes.
++  {
++    const base::CommandLine* command_line =
++        base::CommandLine::ForCurrentProcess();
++    if (command_line->HasSwitch("enable-features") &&
++        command_line->GetSwitchValueASCII("enable-features")
++                .find("LumoGlicMenu") != std::string::npos) {
++      feature_overrides.EnableFeature(features::kGlic);
++      feature_overrides.EnableFeature(features::kGlicActor);
++      feature_overrides.EnableFeature(features::kGlicAndroidSidePanel);
++      feature_overrides.EnableFeature(features::kGlicRollout);
++      feature_overrides.EnableFeature(glic::kContextualCueing);
++      feature_overrides.EnableFeature(
++          chrome::android::kEnableAndroidSidePanel);
++    }
++  }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+ 
+diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
+--- a/chrome/browser/about_flags.cc
++++ b/chrome/browser/about_flags.cc
+@@ -5400,5 +5400,9 @@ const FeatureEntry kFeatureEntries[] = {
+      flag_descriptions::kUiPartialSwapDescription, kOsAll,
+      SINGLE_DISABLE_VALUE_TYPE(switches::kUIDisablePartialSwap)},
++    {"lumo-glic-menu", "Restore Gemini (Glic) entry points",
++     "Restores the Gemini/Glic entry points that Lumo removes by "
++     "default on Android. Takes effect after relaunch.",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoGlicMenu)},
+     {"webrtc-hw-decoding", flag_descriptions::kWebrtcHwDecodingName,
+      flag_descriptions::kWebrtcHwDecodingDescription, kOsAndroid | kOsCrOS,
+      FEATURE_VALUE_TYPE(features::kWebRtcHWDecoding)},
+diff --git a/chrome/browser/glic/glic_pref_names.cc b/chrome/browser/glic/glic_pref_names.cc
+--- a/chrome/browser/glic/glic_pref_names.cc
++++ b/chrome/browser/glic/glic_pref_names.cc
+@@ -68,7 +68,7 @@ GlicActuationOnWebPolicyState GetGlicActuationOnWebPolicyState() {
+ }
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterBooleanPref(kGlicPinnedToTabstrip, true);
++  registry->RegisterBooleanPref(kGlicPinnedToTabstrip, false);
+   registry->RegisterBooleanPref(kGlicMicrophoneEnabled, false);
+   registry->RegisterBooleanPref(kGlicGeolocationEnabled, false);
+   registry->RegisterBooleanPref(kGlicTabContextEnabled, false);
+diff --git a/components/omnibox/browser/omnibox_prefs.cc b/components/omnibox/browser/omnibox_prefs.cc
+--- a/components/omnibox/browser/omnibox_prefs.cc
++++ b/components/omnibox/browser/omnibox_prefs.cc
+@@ -27,7 +27,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+       kShowGoogleLensShortcut, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+-      kShowAiModeOmniboxButton, true,
++      kShowAiModeOmniboxButton, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+       kShowSearchTools, true, user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
