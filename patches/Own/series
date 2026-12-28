@@ -49,3 +49,4 @@ lumo-ntp-customize-android.patch
 preinstall-github-japanese.patch
 lumo-shield-companion.patch
 localize-remaining-ja.patch
+lumo-extension-update-notify-android.patch
