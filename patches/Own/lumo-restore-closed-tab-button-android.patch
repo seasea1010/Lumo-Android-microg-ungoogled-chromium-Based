@@ -1,0 +1,121 @@
+subject: Add restore-closed-tab button (Android port of desktop 0034)
+
+Android form of the desktop restore-tab toolbar button: a
+settings switch (default off, like the plan's tablet-optional
+form) shows a restore-closed-tab item in the app menu, wired to
+the existing open_recently_closed_tab handler. Also adds the
+shared MainSettings wiring for LumoFeaturePrefs switches that the
+double-tap and hover patches reuse.
+---
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 0d15fbd..c78e765 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -149,5 +149,11 @@ found in the LICENSE file.
+         android:order="33"
+         android:title="@string/lumo_memory_saver_title"
+         android:summary="@string/lumo_memory_saver_summary"/>
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_restore_tab_button"
++        android:order="34"
++        android:title="@string/lumo_restore_tab_button_title"
++        android:summary="@string/lumo_restore_tab_button_summary"
++        android:persistent="false"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index aff9a91..f783990 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -127,6 +127,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+     public static final String PREF_PRIVACY = "privacy";
+     public static final String PREF_NOTIFICATIONS = "notifications";
+     public static final String PREF_LUMO_EXTENSION_NOTIFY = "lumo_extension_notify";
++    public static final String PREF_LUMO_RESTORE_TAB_BUTTON = "lumo_restore_tab_button";
+     // Profile pref behind the switch above (Android port of Lumo desktop patch 0063, same pref
+     // name as desktop; registered in native RegisterProfilePrefs, default on).
+     private static final String LUMO_EXTENSION_NOTIFY_PREF = "lumo.extension_notify.enabled";
+@@ -525,9 +526,30 @@ public class MainSettings extends ChromeBaseSettingsFragment
+                     });
+         }
+ 
++        // Lumo feature switches backed by LumoFeaturePrefs (Android ports of
++        // desktop patches 0034/0035/0041): read live by the app menu and tab
++        // strip, so changes apply immediately.
++        wireLumoFeatureSwitch(
++                PREF_LUMO_RESTORE_TAB_BUTTON,
++                org.chromium.chrome.browser.lumo.LumoFeaturePrefs.KEY_RESTORE_TAB_BUTTON,
++                false);
++
+         maybeAddSearchHeaderPreference();
+     }
+ 
++    private void wireLumoFeatureSwitch(String preferenceKey, String featureKey, boolean def) {
++        ChromeSwitchPreference preference = findPreference(preferenceKey);
++        if (preference == null) return;
++        android.content.SharedPreferences prefs =
++                org.chromium.chrome.browser.lumo.LumoFeaturePrefs.prefs(getContext());
++        preference.setChecked(prefs.getBoolean(featureKey, def));
++        preference.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    prefs.edit().putBoolean(featureKey, (Boolean) newValue).apply();
++                    return true;
++                });
++    }
++
+     protected void maybeAddSearchHeaderPreference() {
+         if (!ChromeFeatureList.sSettingsSearchCollapsibleSearchBox.isEnabled()) return;
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index a60ce7a..f8fb1c4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -438,6 +438,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                     R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
+             modelList.add(buildLumoTabGroupItem(
+                     R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
++            // Lumo: restore-closed-tab button (desktop patch 0034), shown
++            // only when its settings switch is on (default off).
++            if (org.chromium.chrome.browser.lumo.LumoFeaturePrefs
++                    .restoreTabButtonEnabled(mContext)) {
++                modelList.add(buildLumoTabGroupItem(
++                        R.id.open_recently_closed_tab, R.string.lumo_restore_closed_tab));
++            }
+         }
+ 
+         // Bookmarks
+@@ -694,6 +701,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                     R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
+             modelList.add(buildLumoTabGroupItem(
+                     R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
++            // Lumo: restore-closed-tab button (desktop patch 0034), shown
++            // only when its settings switch is on (default off).
++            if (org.chromium.chrome.browser.lumo.LumoFeaturePrefs
++                    .restoreTabButtonEnabled(mContext)) {
++                modelList.add(buildLumoTabGroupItem(
++                        R.id.open_recently_closed_tab, R.string.lumo_restore_closed_tab));
++            }
+         }
+ 
+         // Bookmarks
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 0005f10..0929c2d 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8949,6 +8949,16 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         タブが約4分間操作されなかったら非アクティブ化します。最も多くのメモリを節約できます
+       </message>
+ 
++      <message name="IDS_LUMO_RESTORE_TAB_BUTTON_TITLE" desc="Label of the restore-closed-tab button switch (Android port of desktop patch 0034).">
++        閉じたタブを復元するボタンを表示
++      </message>
++      <message name="IDS_LUMO_RESTORE_TAB_BUTTON_SUMMARY" desc="Description of the restore-closed-tab button switch.">
++        メニューに「閉じたタブを復元」を表示します。既定では表示されません
++      </message>
++      <message name="IDS_LUMO_RESTORE_CLOSED_TAB" desc="App menu item that restores the most recently closed tab.">
++        閉じたタブを復元
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
