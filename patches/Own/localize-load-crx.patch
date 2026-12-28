@@ -17,11 +17,11 @@ extensions." and "Extension installation has been blocked by policy.")
 and the picker title was title-cased ("Install from .crx"); the
 Japanese texts are:
 
-  Load CRX                                            CRX を読み込む
+  Load CRX                                            .crx を読み込む
   Install from .crx                                   .crx からインストール
-  Child accounts cannot load .crx extensions.         子供用アカウントでは .crx 拡張機能を読み込めません
-  Must be in developer mode to load .crx extensions.  .crx 拡張機能を読み込むには開発者モードが必要です
-  Extension installation has been blocked by policy.  拡張機能のインストールはポリシーによってブロックされています
+  Child accounts cannot load .crx extensions.         子ども用アカウントでは .crx 拡張機能を読み込めません。
+  Must be in developer mode to load .crx extensions.  .crx 拡張機能を読み込むにはデベロッパー モードが必要です。
+  Extension installation has been blocked by policy.  拡張機能のインストールはポリシーによってブロックされています。
 ---
 diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
 --- a/chrome/app/extensions_strings.grdp
@@ -55,11 +55,11 @@ diff --git a/chrome/app/resources/generated_resources_ja.xtb b/chrome/app/resour
  <translation id="998347228911661591">タブグループを同期</translation>
  <translation id="998747458861718449">検証(&amp;I)</translation>
  <translation id="998852291477823323">設定されたポリシーにより、処理が許可されませんでした。</translation>
-+<translation id="8204108596543213128">CRX を読み込む</translation>
++<translation id="8204108596543213128">.crx を読み込む</translation>
 +<translation id="2688178167591227374">.crx からインストール</translation>
-+<translation id="164581754783034215">子供用アカウントでは .crx 拡張機能を読み込めません</translation>
-+<translation id="5135573416619047014">.crx 拡張機能を読み込むには開発者モードが必要です</translation>
-+<translation id="243810125133626480">拡張機能のインストールはポリシーによってブロックされています</translation>
++<translation id="164581754783034215">子ども用アカウントでは .crx 拡張機能を読み込めません。</translation>
++<translation id="5135573416619047014">.crx 拡張機能を読み込むにはデベロッパー モードが必要です。</translation>
++<translation id="243810125133626480">拡張機能のインストールはポリシーによってブロックされています。</translation>
  </translationbundle>
 \ No newline at end of file
 diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc

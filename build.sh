@@ -253,7 +253,8 @@ build_fingerprint() {
   printf '%s\n' "${chromium_version}-${ungoogled_chromium_android_revision}"
   ( cat patches/series; find patches -name '*.patch' -type f | sort | xargs cat ) | sha256sum | cut -d' ' -f1
   cat build.sh .build_config .gclient android_flags.gn android_flags.release.gn \
-      android_flags.debug.gn lumo/branding/brand_pass.py 2>/dev/null | sha256sum | cut -d' ' -f1
+      android_flags.debug.gn lumo/branding/brand_pass.py \
+      lumo/branding/lumo_flag_translations.json 2>/dev/null | sha256sum | cut -d' ' -f1
 }
 
 if [ "$RESUME" = y ]; then

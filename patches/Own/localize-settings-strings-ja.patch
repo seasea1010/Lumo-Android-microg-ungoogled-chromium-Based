@@ -14,17 +14,16 @@ the context at the end of android_chrome_strings_ja.xtb.
 diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 --- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 +++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
-@@ -2246,2 +2246,21 @@
+@@ -2246,2 +2246,20 @@
  <translation id="4304713468139749426">パスワード マネージャー</translation>
 +<translation id="2799223571221894425">再起動</translation>
 +<translation id="8288572924761185384">設定の変更は、次回 Lumo を再起動したときに反映されます。</translation>
 +<translation id="5395982214317642828">別のアプリでダウンロード</translation>
-+<translation id="364822715352245189">ここでダウンロードせず、ダウンロードマネージャーアプリに渡します。ログイン用 Cookie は渡されないため、アカウントが必要なダウンロードは相手のアプリで失敗することがあります。</translation>
 +<translation id="3818580512009566393">変更を適用するには再起動してください</translation>
 +<translation id="2051739177185404832">純黒</translation>
-+<translation id="9040207279278085552">ダークモードでダークグレーではなく真っ黒を使います。黒いピクセルが消灯する OLED 画面で省電力になります。</translation>
-+<translation id="2664074085387024071">リンクを常にシークレットタブで開く</translation>
-+<translation id="2825593253208598623">リンクをクリックしたり新しいタブを開いたりすると、シークレットタブで開きます</translation>
++<translation id="9040207279278085552">ダークモードで、ダークグレーの代わりに純黒を使います。黒いピクセルが消灯する OLED 画面では、省電力につながります。</translation>
++<translation id="2664074085387024071">リンクを常にシークレット タブで開く</translation>
++<translation id="2825593253208598623">リンクをクリックしたり新しいタブを開いたりすると、シークレット タブで開きます。</translation>
 +<translation id="8275038454117074363">インポート</translation>
 +<translation id="42126664696688958">エクスポート</translation>
 +<translation id="2763506109354032641">ブックマークをファイルにエクスポート</translation>
@@ -33,7 +32,7 @@ diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strin
 +<translation id="8538054130673254553">タブレットモードを強制</translation>
 +<translation id="2415412437221250438">Lumo をタブレットモードで開く</translation>
 +<translation id="7407707055453283472">終了時に開いているタブをすべて閉じる</translation>
-+<translation id="7913447137835844285">閲覧セッション間でタブを保持しません。注意: URL のパラメータで異なるセッション間をリンクできることがあります。</translation>
++<translation id="7913447137835844285">閲覧セッション間でタブを保持しません。注意：URL のパラメータで異なるセッション間をリンクできることがあります。</translation>
 +<translation id="9148058034647219655">終了</translation>
  </translationbundle>
 \ No newline at end of file

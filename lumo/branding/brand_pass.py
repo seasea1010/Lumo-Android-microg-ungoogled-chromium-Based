@@ -28,6 +28,10 @@ What is touched:
     browser"); that is still this app's product slot, so re-keyed
     translations get the Google-Chrome replacement too unless the
     English itself contains "Google Chrome" as a real name.
+  * chrome://flags display strings (flag_descriptions.h and
+    friends, about_flags.cc choice labels), translated to
+    Japanese from lumo_flag_translations.json after the brand
+    replacement above, with full-coverage checks.
   * Android values XML (<string> bodies under res*/values*/), e.g.
     the bookmark/search widget titles in channel_constants.xml.
 
@@ -51,6 +55,7 @@ Prints a summary; exits non-zero on any inconsistency.
 """
 
 import hashlib
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -601,6 +606,239 @@ def brand_ntp_tiles(src):
     return total
 
 
+# ---------------------------------------------------------------------------
+# Flag display string translation to Japanese.
+#
+# chrome://flags shows flag names, descriptions and choice labels
+# straight from C++ string constants - they are NOT XTB resources
+# (flag_descriptions.h itself says "These messages are not
+# translated").  A patch rewriting ~3,900 literals would be
+# unreviewable and fragile on every rebase, so the translations
+# live in a data table next to this script,
+# lumo_flag_translations.json, mapping "<relpath>|<identifier>"
+# -> {"en": ..., "ja": ...} with stable identifiers (constant
+# name, or variation array + index), the same format as the
+# desktop Lumo flag dictionary.
+#
+# This pass runs AFTER brand_flag_descriptions: the table's "en"
+# values for flag_descriptions.h are the post-brand-pass strings
+# (product name already "Lumo"), which is the state this pass
+# sees.  The other sources are not brand-passed, so their "en"
+# values are as written in the tree.
+#
+# Three-way check per string, so drift fails loudly instead of
+# silently shipping English:
+#   current == en            -> replace with the Japanese literal;
+#   current == ja            -> already translated, skip;
+#   current == brand(ja)     -> a re-run's brand step renamed a
+#                               kept proper name inside the
+#                               Japanese text; restore ja;
+#   anything else            -> BrandError (the tree drifted).
+# A table key the tree does not contain, and a tree identifier
+# the table does not cover, are likewise BrandErrors, so full
+# coverage holds by construction.  A replaced literal group
+# becomes a single UTF-8 literal; only backslash and
+# double-quote are escaped, and a translation containing a
+# control character is rejected at load time.
+# ---------------------------------------------------------------------------
+
+_FLAG_STR = r'"(?:[^"\\]|\\.)*"'
+_FLAG_LITERAL_RE = re.compile(_FLAG_STR)
+_FLAG_CONST_DEF_RE = re.compile(
+    r"(?:inline\s+constexpr|const)\s+char\s+(k\w+)\[\]\s*=\s*"
+    r"((?:" + _FLAG_STR + r"\s*)+);", re.S)
+
+_FLAG_TRANSLATION_SOURCES = (
+    ("chrome/browser/flag_descriptions.h", "const"),
+    ("components/commerce/core/flag_descriptions.cc", "const"),
+    ("components/enterprise/net/core/flag_descriptions.cc", "const"),
+    ("components/contextual_tasks/public/features.cc", "const"),
+    ("components/omnibox/common/omnibox_features.cc", "const"),
+    ("chrome/browser/ui/tabs/tab_group_home/constants.cc", "const"),
+    ("chrome/browser/about_flags.cc", "variation"),
+)
+
+
+def _flag_unquote(lit):
+    body = lit[1:-1]
+    out = []
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            n = body[i + 1]
+            out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\",
+                        '"': '"', "'": "'", "0": "\0"}.get(n, "\\" + n))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _flag_join(text):
+    return "".join(_flag_unquote(m.group(0))
+                   for m in _FLAG_LITERAL_RE.finditer(text))
+
+
+def _flag_brace_span(text, open_idx):
+    """(body_start, body_end, close_idx) for the brace opened at
+    open_idx, skipping string literals and // comments."""
+    depth = 0
+    i = open_idx
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            m = _FLAG_LITERAL_RE.match(text, i)
+            i = m.end() if m else i + 1
+            continue
+        if c == "/" and i + 1 < len(text) and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = len(text) if j < 0 else j
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return open_idx + 1, i, i
+        i += 1
+    raise BrandError("flag translation pass: unbalanced braces")
+
+
+def _flag_const_spans(text):
+    """{constant name: (start, end, value)} for the flag string
+    constants defined inside namespace flag_descriptions."""
+    out = {}
+    for m in re.finditer(
+            r"namespace\s+(?:\w+::)?flag_descriptions\s*\{", text):
+        start, end, _ = _flag_brace_span(text, m.end() - 1)
+        for mm in _FLAG_CONST_DEF_RE.finditer(text, start, end):
+            out[mm.group(1)] = (mm.start(2), mm.end(2),
+                                _flag_join(mm.group(2)))
+    return out
+
+
+def _flag_variation_spans(text):
+    """{"<array>[<index>]": (start, end, value)} for the first
+    literal of each FeatureVariation / Choice element in
+    about_flags.cc."""
+    out = {}
+    for am in re.finditer(
+            r"(?:FeatureVariation|Choice)\s+(k\w+)\[\]\s*=\s*\{",
+            text):
+        arr = am.group(1)
+        body_start, body_end, _ = _flag_brace_span(text, am.end() - 1)
+        idx = 0
+        i = body_start
+        while i < body_end:
+            if text[i] == "{":
+                es, ee, close = _flag_brace_span(text, i)
+                m = re.match(r"\s*((?:" + _FLAG_STR + r"\s*)+)",
+                             text[es:ee])
+                if m:
+                    out[f"{arr}[{idx}]"] = (
+                        es + m.start(1), es + m.end(1),
+                        _flag_join(m.group(1)))
+                idx += 1
+                i = close + 1
+            elif text[i] == '"':
+                m = _FLAG_LITERAL_RE.match(text, i)
+                i = m.end() if m else i + 1
+            else:
+                i += 1
+    return out
+
+
+_FLAG_EXTRACTORS = {
+    "const": _flag_const_spans,
+    "variation": _flag_variation_spans,
+}
+
+
+def _flag_escape(value):
+    return '"' + value.replace("\\", "\\\\").replace(
+        '"', '\\"') + '"'
+
+
+def translate_flag_descriptions(src):
+    """Translate every chrome://flags display string to Japanese,
+    driven by lumo_flag_translations.json next to this script.
+    Returns the number of literals replaced; idempotent (a second
+    run replaces nothing, apart from restoring any proper name a
+    re-run's brand step renamed inside a Japanese string)."""
+    mapping_path = (Path(__file__).resolve().parent
+                    / "lumo_flag_translations.json")
+    try:
+        data = json.loads(mapping_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BrandError(
+            f"flag translation pass: cannot load the translation "
+            f"table {mapping_path}: {exc}")
+    if data.get("version") != 1 or not isinstance(
+            data.get("entries"), dict):
+        raise BrandError(
+            "flag translation pass: the translation table has an "
+            "unexpected shape (expected {'version': 1, 'entries': "
+            "{...}})")
+    entries = data["entries"]
+    for key, ent in entries.items():
+        if (not isinstance(ent, dict)
+                or not isinstance(ent.get("en"), str)
+                or not isinstance(ent.get("ja"), str)
+                or any(ord(c) < 0x20 for c in ent["ja"])):
+            raise BrandError(
+                f"flag translation pass: malformed entry for "
+                f"{key!r} in the translation table")
+
+    found = {}
+    texts = {}
+    for rel, kind in _FLAG_TRANSLATION_SOURCES:
+        path = src / rel
+        if not path.is_file():
+            raise BrandError(
+                f"flag translation pass: file missing: {path}")
+        text = path.read_text(encoding="utf-8")
+        texts[rel] = text
+        for ident, span in _FLAG_EXTRACTORS[kind](text).items():
+            found[f"{rel}|{ident}"] = (rel,) + span
+    missing = sorted(set(entries) - set(found))
+    if missing:
+        raise BrandError(
+            f"flag translation pass: {len(missing)} translation "
+            f"table key(s) not found in the tree (first: "
+            f"{missing[0]}); the tree may have drifted.")
+    uncovered = sorted(set(found) - set(entries))
+    if uncovered:
+        raise BrandError(
+            f"flag translation pass: {len(uncovered)} flag "
+            f"string(s) in the tree have no translation (first: "
+            f"{uncovered[0]}); refusing to leave English flag "
+            f"strings behind.")
+
+    replacements = {}
+    for key, ent in entries.items():
+        rel, start, end, current = found[key]
+        if current == ent["ja"]:
+            continue
+        if current != ent["en"] and current != _replace_brand(
+                ent["ja"])[0]:
+            raise BrandError(
+                f"flag translation pass: {key} holds neither the "
+                f"expected English nor the Japanese text; the "
+                f"tree may have drifted.")
+        replacements.setdefault(rel, []).append(
+            (start, end, _flag_escape(ent["ja"])))
+    total = 0
+    for rel, reps in replacements.items():
+        text = texts[rel]
+        for start, end, new in sorted(reps, reverse=True):
+            text = text[:start] + new + text[end:]
+        (src / rel).write_bytes(text.encode("utf-8"))
+        total += len(reps)
+    return total
+
+
 def check_invariant(src):
     """No unprotected product-slot string may survive, in GRD
     English or as a translation-only "Google Chrome" in XTB."""
@@ -677,6 +915,7 @@ def main(argv):
         xtb_edited, xtb_files = brand_xtb_files(src, id_ops, final_ids)
         xml_edited = brand_values_xml(src)
         flag_edited = brand_flag_descriptions(src)
+        flag_translated = translate_flag_descriptions(src)
         tile_edited = brand_ntp_tiles(src)
         remaining = check_invariant(src)
     except BrandError as exc:
@@ -688,6 +927,8 @@ def main(argv):
     print(f"brand_pass: values XML strings edited: {xml_edited}")
     print(f"brand_pass: flag description words edited: "
           f"{flag_edited}")
+    print(f"brand_pass: flag display strings translated to "
+          f"Japanese: {flag_translated}")
     print(f"brand_pass: NTP tile titles edited: {tile_edited}")
     if remaining:
         print(f"brand_pass: FATAL: {len(remaining)} unprotected "

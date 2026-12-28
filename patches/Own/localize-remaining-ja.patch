@@ -1,0 +1,547 @@
+subject: Localize the remaining untranslated UI strings to Japanese
+
+A sweep of the strings that still showed in English in a Japanese
+UI, grouped by where they came from:
+
+* ja entries for the patch-added GRD strings that had none: the
+  extension storage management texts, the extensions menu quick
+  toggles, and the external download manager summary (whose old
+  translation was orphaned when the English text changed; the
+  orphan entry is removed from localize-settings-strings-ja).
+* The two hard-coded Load CRX staging errors in
+  fix-load-crx-error-reporting become real string resources.
+* The bookmark import toasts and the imported-bookmarks folder
+  name in bookmark_bridge.cc become string resources (the success
+  toast takes count and path placeholders).
+* The FolsomClient detail lines shown after "詳細:" in the
+  re-authentication error dialog are Japanese now. The logcat
+  stage lines stay English; the detail also reaches the log as
+  the exception message, which is fine as it is the same text
+  the user saw. The "Empty domain" / "not retrievable" matching
+  against the service's own status text is unchanged.
+* The proxy configuration page (a plain HTML resource with no
+  $i18n wiring) swaps its labels to Japanese in JS when the UI
+  language is Japanese, and its settings entry title moves from
+  a hard-coded values.xml string to IDS_PROXY_TITLE so it gets a
+  real translation.
+* The chrome://flags frame strings (search, title, warning,
+  owner warning, no-results, unsupported heading) become
+  translateable with Japanese entries. The flag names and
+  descriptions themselves are translated by the brand pass from
+  lumo/branding/lumo_flag_translations.json, not here.
+* The credits page labels (Credits / Print / homepage / show
+  license) swap to Japanese in JS the same way; license texts
+  stay untouched.
+* The "New" badges read 新着.
+
+Translation IDs are the grit MD5 fingerprints of the English
+source strings. This patch must apply after
+localize-settings-strings-ja.patch, whose appended entries are
+the context at the end of android_chrome_strings_ja.xtb.
+---
+diff --git a/chrome/android/java/res/values/values.xml b/chrome/android/java/res/values/values.xml
+--- a/chrome/android/java/res/values/values.xml
++++ b/chrome/android/java/res/values/values.xml
+@@ -19,7 +19,6 @@
+     <!-- Compositor Tab Title Text -->
+     <bool name="compositor_tab_title_fake_bold_text">true</bool>
+ 
+-    <string name="proxy_title">Proxy configuration</string>
+     <string name="proxy_url">chrome://proxy</string>
+ 
+     <!-- Download InfoBar animation. -->
+diff --git a/chrome/app/bookmarks_strings.grdp b/chrome/app/bookmarks_strings.grdp
+--- a/chrome/app/bookmarks_strings.grdp
++++ b/chrome/app/bookmarks_strings.grdp
+@@ -601,4 +601,24 @@
+     Your bookmarks bar was hidden because you haven't used it recently
+   </message>
+ 
++  <!-- Bookmark import from file (Android) strings. -->
++  <message name="IDS_BOOKMARK_IMPORT_ERROR_OPEN" desc="Toast shown when the bookmarks file selected for import could not be opened.">
++    Cannot open bookmarks file for import
++  </message>
++  <message name="IDS_BOOKMARK_IMPORT_ERROR_LENGTH" desc="Toast shown when the length of the bookmarks file selected for import could not be read.">
++    Cannot read bookmarks file length
++  </message>
++  <message name="IDS_BOOKMARK_IMPORT_ERROR_READ" desc="Toast shown when the bookmarks file selected for import could not be read.">
++    Could not read bookmarks file
++  </message>
++  <message name="IDS_BOOKMARK_IMPORT_ERROR_EMPTY" desc="Toast shown when the bookmarks file selected for import is empty.">
++    Empty bookmarks file
++  </message>
++  <message name="IDS_BOOKMARK_IMPORT_SUCCESS" desc="Toast shown after importing bookmarks from a file, with the count and the file path.">
++    Imported <ph name="COUNT">$1<ex>42</ex></ph> bookmarks from <ph name="PATH">$2<ex>/sdcard/bookmarks.html</ex></ph>
++  </message>
++  <message name="IDS_BOOKMARK_IMPORT_FOLDER_NAME" desc="Name of the folder that imported bookmarks are placed in." meaning="Name of the folder that imported bookmarks are placed in">
++    Imported
++  </message>
++
+ </grit-part>
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -586,6 +586,12 @@
+   <message name="IDS_EXTENSIONS_LOAD_CRX_ERROR_BLOCKED_BY_POLICY" desc="Error shown when extension installation is blocked by policy.">
+     Extension installation has been blocked by policy.
+   </message>
++  <message name="IDS_EXTENSIONS_LOAD_CRX_ERROR_RESOLVE_FILE" desc="Error shown when the selected .crx file could not be resolved, for example because it was removed.">
++    Failed to resolve the selected file (it may have been removed).
++  </message>
++  <message name="IDS_EXTENSIONS_LOAD_CRX_ERROR_READ_FILE" desc="Error shown when the selected .crx file could not be read.">
++    Failed to read the selected .crx file.
++  </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE" desc="Text displayed in a toast popup message when extension has been loaded.">
+     Extension loaded
+   </message>
+diff --git a/chrome/app/resources/generated_resources_ja.xtb b/chrome/app/resources/generated_resources_ja.xtb
+--- a/chrome/app/resources/generated_resources_ja.xtb
++++ b/chrome/app/resources/generated_resources_ja.xtb
+@@ -9604,4 +9604,14 @@
+ <translation id="7984988845066657704">パスワードのインポートがすでに実行中です。</translation>
+ <translation id="1795433099269760756">パスワードをインポートできませんでした。</translation>
+ <translation id="8813808634530703606">インポートしたパスワード：<ph name="COUNT" /> 件</translation>
++<translation id="7452571742165018478">拡張機能のクイック切り替え</translation>
++<translation id="4564150883622494122">すべての拡張機能</translation>
++<translation id="6241336716873084024">選択したファイルを読み込めませんでした（削除された可能性があります）。</translation>
++<translation id="6224504919807598610">選択した .crx ファイルを読み込めませんでした。</translation>
++<translation id="1592724995739000052">ブックマークのインポート用ファイルを開けませんでした</translation>
++<translation id="6826197093626484540">ブックマークファイルのサイズを読み取れませんでした</translation>
++<translation id="949296846017687333">ブックマークファイルを読み込めませんでした</translation>
++<translation id="4846340273192761180">ブックマークファイルが空です</translation>
++<translation id="1061315311260198479"><ph name="PATH" /> からブックマークを <ph name="COUNT" /> 件インポートしました</translation>
++<translation id="2519064691743636749">インポート済み</translation>
+ </translationbundle>
+\ No newline at end of file
+diff --git a/chrome/browser/bookmarks/android/BUILD.gn b/chrome/browser/bookmarks/android/BUILD.gn
+--- a/chrome/browser/bookmarks/android/BUILD.gn
++++ b/chrome/browser/bookmarks/android/BUILD.gn
+@@ -27,6 +27,8 @@
+   sources = [ "bookmark_bridge.cc" ]
+   deps = [
+     ":android",
++    "//chrome/app:generated_resources",
++    "//ui/base",
+     "//chrome/android:chrome_jni_headers",
+     "//chrome/browser/bookmarks",
+     "//chrome/browser/commerce",
+diff --git a/chrome/browser/bookmarks/android/bookmark_bridge.cc b/chrome/browser/bookmarks/android/bookmark_bridge.cc
+--- a/chrome/browser/bookmarks/android/bookmark_bridge.cc
++++ b/chrome/browser/bookmarks/android/bookmark_bridge.cc
+@@ -31,6 +31,7 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/number_conversions.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/uuid.h"
+@@ -45,6 +46,7 @@
+ #include "chrome/browser/reading_list/reading_list_model_factory.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/undo/bookmark_undo_service_factory.h"
++#include "chrome/grit/generated_resources.h"
+ #include "components/bookmarks/browser/bookmark_node.h"
+ #include "components/bookmarks/browser/bookmark_utils.h"
+ #include "components/bookmarks/browser/titled_url_match.h"
+@@ -63,6 +65,7 @@
+ #include "components/web_distiller/core/url_utils.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "url/gurl.h"
+ 
+ #include "base/android/content_uri_utils.h"
+@@ -1000,25 +1003,29 @@
+ const std::string BookmarkBridge::FileSelectedImpl(const base::FilePath& path) {
+   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+   if (!file.IsValid()) {
+-    select_file_dialog_->ShowToast("Cannot open bookmarks file for import");
++    select_file_dialog_->ShowToast(
++        l10n_util::GetStringUTF8(IDS_BOOKMARK_IMPORT_ERROR_OPEN));
+     return "";
+   }
+ 
+   auto fileLength = file.GetLength();
+   if (-1 == fileLength) {
+-    select_file_dialog_->ShowToast("Cannot read bookmarks file length");
++    select_file_dialog_->ShowToast(
++        l10n_util::GetStringUTF8(IDS_BOOKMARK_IMPORT_ERROR_LENGTH));
+     return "";
+   }
+ 
+   std::vector<char> buffer(fileLength);
+   base::span<uint8_t> buffer_span = base::as_writable_byte_span(buffer);
+   if (-1 == file.ReadAtCurrentPos(buffer_span)) {
+-    select_file_dialog_->ShowToast("Could not read bookmarks file");
++    select_file_dialog_->ShowToast(
++        l10n_util::GetStringUTF8(IDS_BOOKMARK_IMPORT_ERROR_READ));
+     return "";
+   }
+ 
+   if (buffer.empty()) {
+-    select_file_dialog_->ShowToast("Empty bookmarks file");
++    select_file_dialog_->ShowToast(
++        l10n_util::GetStringUTF8(IDS_BOOKMARK_IMPORT_ERROR_EMPTY));
+     return "";
+   }
+ 
+@@ -1039,13 +1046,15 @@
+ 
+   if (!parsed_bookmarks.bookmarks.empty()) {
+     // adding bookmarks will begin extensive changes to the model
+-    writer->AddBookmarksWithModel(bookmark_model_, parsed_bookmarks.bookmarks, u"Imported");
++    writer->AddBookmarksWithModel(
++        bookmark_model_, parsed_bookmarks.bookmarks,
++        l10n_util::GetStringUTF16(IDS_BOOKMARK_IMPORT_FOLDER_NAME));
+   }
+ 
+-  std::stringstream message;
+-  message << "Imported " << parsed_bookmarks.bookmarks.size() << " bookmarks " <<
+-		" from " << path.MaybeAsASCII();
+-  auto result = message.str();
++  auto result = l10n_util::GetStringFUTF8(
++      IDS_BOOKMARK_IMPORT_SUCCESS,
++      base::NumberToString16(parsed_bookmarks.bookmarks.size()),
++      base::UTF8ToUTF16(path.MaybeAsASCII()));
+ 
+   select_file_dialog_->ShowToast(result);
+ 
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -1188,8 +1188,8 @@
+       OnInstallComplete(file_path,
+                         CrxInstallError(CrxInstallErrorType::OTHER,
+                                         CrxInstallErrorDetail::CANT_LOAD_EXTENSION,
+-                                        u"Failed to resolve the selected "
+-                                        u"file (it may have been removed)."));
++                                        l10n_util::GetStringUTF16(
++                                            IDS_EXTENSIONS_LOAD_CRX_ERROR_RESOLVE_FILE)));
+       return;
+     }
+     install_path = *resolved;
+@@ -1211,8 +1211,8 @@
+     OnInstallComplete(source_path,
+                       CrxInstallError(CrxInstallErrorType::OTHER,
+                                       CrxInstallErrorDetail::CANT_LOAD_EXTENSION,
+-                                      u"Failed to read the selected .crx "
+-                                      u"file."));
++                                      l10n_util::GetStringUTF16(
++                                          IDS_EXTENSIONS_LOAD_CRX_ERROR_READ_FILE)));
+     return;
+   }
+   staged_dir_ = staged_path->DirName();
+diff --git a/chrome/browser/resources/proxy_config.js b/chrome/browser/resources/proxy_config.js
+--- a/chrome/browser/resources/proxy_config.js
++++ b/chrome/browser/resources/proxy_config.js
+@@ -20,7 +20,60 @@
+ /**
+  * Main entry point called once the page has loaded.
+  */
++/**
++ * The proxy configuration page is a plain HTML resource with no
++ * $i18n wiring, so its labels are hard-coded English. When the UI
++ * language is Japanese, swap the visible text nodes for Japanese
++ * ones; other locales keep the original English. Only exact
++ * text-node matches are replaced, so inputs, text areas and links
++ * keep working untouched.
++ */
++function localizeProxyPage() {
++  if (!navigator.language || !navigator.language.startsWith('ja')) {
++    return;
++  }
++  const translations = {
++    'Proxy configuration': 'プロキシ設定',
++    'Loading...': '読み込み中…',
++    'Reset': 'リセット',
++    'Reset will update the displayed configuration to match the one currently in use.':
++        'リセットすると、表示中の設定が現在使用中の設定に合わせて更新されます。',
++    'System Default': 'システムの既定値',
++    'Direct': '直接接続',
++    'Auto-detect (WPAD DHCP/DNS)': '自動検出（WPAD DHCP/DNS）',
++    'Use PAC URL:': 'PAC URL を使う：',
++    'Do not allow fallback to direct connection in case PAC script fails':
++        'PAC スクリプトが失敗しても直接接続にフォールバックしない',
++    'Use a single proxy list for all schemes (':
++        'すべてのスキームに1つのプロキシリストを使う（',
++    'PAC format': 'PAC形式',
++    '):': '）：',
++    'Use a proxy list per scheme:': 'スキームごとにプロキシリストを使う：',
++    'Fallback (used when the URL does not match any of the standard schemes,':
++        'フォールバック（URL が標準スキームのいずれにも一致しない場合に使用、',
++    'Bypass rules (a list of matching expressions for the hostname separated by comma or semicolon, can use asterisk; matches against port numbers and IPv4/IPv6); in use only with single or per-scheme proxy lists.':
++        'バイパスルール（ホスト名に一致する式のリスト。カンマまたはセミコロン区切りで、アスタリスクも使用できます。ポート番号や IPv4/IPv6 に対しても照合されます）。単一リストまたはスキーム別リスト使用時のみ有効です。',
++    'Reverse the meaning of bypass rules': 'バイパスルールの意味を逆にする',
++    'Apply': '適用',
++    'Clear': 'クリア',
++    'Clicking on Clear will remove any proxy configuration preference currently in effect.':
++        'クリアをクリックすると、現在有効なプロキシ設定がすべて削除されます。',
++  };
++  document.title = translations['Proxy configuration'];
++  const walker = document.createTreeWalker(
++      document.body, NodeFilter.SHOW_TEXT);
++  let node;
++  while ((node = walker.nextNode())) {
++    const trimmed = node.nodeValue.trim();
++    if (Object.prototype.hasOwnProperty.call(translations, trimmed)) {
++      node.nodeValue = node.nodeValue.replace(
++          trimmed, translations[trimmed]);
++    }
++  }
++}
++
+ function onLoad() {
++  localizeProxyPage();
+   ProxyConfigView.getInstance();
+ }
+ 
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -295,6 +295,9 @@
+       <message name="IDS_EXPORT_BOOKMARKS_ALERT_MESSAGE_NO" desc="Label for no button.">
+         Choose another file
+       </message>
++      <message name="IDS_PROXY_TITLE" desc="Title of the proxy configuration entry in privacy settings.">
++        Proxy configuration
++      </message>
+       <message name="IDS_NOTIFICATION_CATEGORY_VR" desc="Label for notifications in VR, within a list of notification categories. [CHAR_LIMIT=32]">
+         Virtual Reality
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -438,7 +438,7 @@
+ <translation id="2693387519545954740"><ph name="TAB_TITLE" />、音声ありのタブ</translation>
+ <translation id="2702516483241149200">新規: このテキストにスクロールするリンクを共有できます</translation>
+ <translation id="2708226184420201102"><ph name="PRODUCT_NAME" /> ブラウザで開く</translation>
+-<translation id="271033894570825754">New</translation>
++<translation id="271033894570825754">新着</translation>
+ <translation id="2718352093833049315">Wi-Fi接続時のみ</translation>
+ <translation id="2718846868787000099">ご希望の言語でコンテンツを表示するため、アクセス先のサイトには設定内容が伝えられます</translation>
+ <translation id="2723001399770238859">音声</translation>
+@@ -1928,7 +1928,7 @@
+ <translation id="8317318757008452355">印刷オプションを開く</translation>
+ <translation id="8320212361750431956">最近のアクティビティ</translation>
+ <translation id="8322452989119079156"><ph name="NATIVE_APP_NAME" /> で開く - 送信元: <ph name="DEVICE_NAME" /></translation>
+-<translation id="832514020744584629"><ph name="PREF_TITLE" />  <ph name="BEGIN_NEW" />New<ph name="END_NEW" /></translation>
++<translation id="832514020744584629"><ph name="PREF_TITLE" />  <ph name="BEGIN_NEW" />新着<ph name="END_NEW" /></translation>
+ <translation id="8333026248928723981">ブックマークとリスト</translation>
+ <translation id="834313815369870491">翻訳しないサイト</translation>
+ <translation id="8348215005712416247"><ph name="TAB_TITLE" />、複数選択された録画中の固定のシークレット タブ</translation>
+@@ -2262,4 +2262,10 @@
+ <translation id="7407707055453283472">終了時に開いているタブをすべて閉じる</translation>
+ <translation id="7913447137835844285">閲覧セッション間でタブを保持しません。注意：URL のパラメータで異なるセッション間をリンクできることがあります。</translation>
+ <translation id="9148058034647219655">終了</translation>
++<translation id="5866376021734812649">拡張機能が使用しているデータの合計</translation>
++<translation id="5469369540258809822">拡張機能のデータを削除</translation>
++<translation id="7947390601310691752">拡張機能のデータを削除しますか？</translation>
++<translation id="3650536577093184245">すべての拡張機能データが完全に削除されます。</translation>
++<translation id="3056021636721311685">ダウンロードをこのブラウザで行わず、ダウンロード マネージャー アプリに渡します。ログインに必要な Cookie やリクエストデータは渡されないため、アカウントやフォーム送信が必要なダウンロードは、そのアプリで失敗する場合があります。プライベートダウンロードは常にこのブラウザで行われます。</translation>
++<translation id="8129266367131301611">プロキシ設定</translation>
+ </translationbundle>
+\ No newline at end of file
+diff --git a/components/flags_strings.grdp b/components/flags_strings.grdp
+--- a/components/flags_strings.grdp
++++ b/components/flags_strings.grdp
+@@ -3,28 +3,28 @@
+   <!-- about:flags
+       Not translated. See discussion at: https://crbug.com/587272
+       New entries here should also be added for About:flags/enterprise below -->
+-  <message name="IDS_FLAGS_UI_SEARCH_PLACEHOLDER" translateable="false" desc="The placeholder for the search box on the about:flags page.">
++  <message name="IDS_FLAGS_UI_SEARCH_PLACEHOLDER" desc="The placeholder for the search box on the about:flags page.">
+     Search flags
+   </message>
+-  <message name="IDS_FLAGS_UI_SEARCH_LABEL" translateable="false" desc="The accessible label for the search box on the about:flags page.">
++  <message name="IDS_FLAGS_UI_SEARCH_LABEL" desc="The accessible label for the search box on the about:flags page.">
+     Search flags
+   </message>
+-  <message name="IDS_FLAGS_UI_TITLE" translateable="false" desc="The page title for the about:flags page.">
++  <message name="IDS_FLAGS_UI_TITLE" desc="The page title for the about:flags page.">
+     Experiments
+   </message>
+   <message name="IDS_FLAGS_UI_PAGE_RESET" desc="Label for button that resets the flags to their default value.">
+     Reset all
+   </message>
+-  <message name="IDS_FLAGS_UI_PAGE_WARNING" translateable="false" desc="A warning stating that the features of the page are experimental.">
++  <message name="IDS_FLAGS_UI_PAGE_WARNING" desc="A warning stating that the features of the page are experimental.">
+     Warning: Experimental features ahead!
+   </message>
+-  <message name="IDS_FLAGS_UI_PAGE_WARNING_EXPLANATION" translateable="false" desc="A warning stating what the user gets exposed to by enabling one the features.">
++  <message name="IDS_FLAGS_UI_PAGE_WARNING_EXPLANATION" desc="A warning stating what the user gets exposed to by enabling one the features.">
+     By enabling these features, you could lose browser data or
+     compromise your security or privacy. Enabled features apply to all
+     users of this browser. If you are an enterprise admin you should
+     not be using these flags in production.
+   </message>
+-  <message name="IDS_FLAGS_UI_OWNER_WARNING" translateable="false" desc="A warning stating what system-wide features can only be set by the owner.">
++  <message name="IDS_FLAGS_UI_OWNER_WARNING" desc="A warning stating what system-wide features can only be set by the owner.">
+     Flags that apply system-wide can only be set by the owner: <ph name="OWNER_EMAIL">$1<ex>owner@email.com</ex></ph>
+   </message>
+   <message name="IDS_FLAGS_UI_AVAILABLE_FEATURE" desc="Label for button that shows available features.">
+@@ -39,7 +39,7 @@
+   <message name="IDS_FLAGS_UI_DISABLED_FEATURE" desc="This is the 'Disabled' option, not the label for the menu.">
+     Disabled
+   </message>
+-  <message name="IDS_FLAGS_UI_NO_RESULTS" translateable="false" desc="Message stating that there are no experiments matching the search criterias.">
++  <message name="IDS_FLAGS_UI_NO_RESULTS" desc="Message stating that there are no experiments matching the search criterias.">
+     No matching experiments
+   </message>
+   <message name="IDS_FLAGS_UI_NOT_AVAILABLE_ON_PLATFORM" desc="Message stating that an experiment is not available for the current platform.">
+@@ -82,7 +82,7 @@
+   <message name="IDS_DEPRECATED_FEATURES_TITLE" desc="The page title for the about:enterprise-settings page.">
+     Deprecated Features
+   </message>
+-  <message name="IDS_DEPRECATED_FEATURES_HEADING" translateable="false" desc="The page heading for the about:flags page.">
++  <message name="IDS_DEPRECATED_FEATURES_HEADING" desc="The page heading for the about:flags page.">
+     Unsupported features
+   </message>
+   <message name="IDS_DEPRECATED_FEATURES_PAGE_WARNING_EXPLANATION" desc="Warning to users that features are deprecated. Shown prominently at the top of the page.">
+diff --git a/components/strings/components_strings_ja.xtb b/components/strings/components_strings_ja.xtb
+--- a/components/strings/components_strings_ja.xtb
++++ b/components/strings/components_strings_ja.xtb
+@@ -4984,4 +4984,11 @@
+ <translation id="995755448277384931">IBAN の追加</translation>
+ <translation id="995782501881226248">YouTube</translation>
+ <translation id="997986563973421916">Google Pay から</translation>
++<translation id="5401815295726769233">フラグを検索</translation>
++<translation id="5199729219167945352">実験的な機能</translation>
++<translation id="3808375843007691220">警告：実験的な機能です！</translation>
++<translation id="4027177651527820006">これらの機能を有効にすると、ブラウザのデータを失ったり、セキュリティやプライバシーが損なわれたりする可能性があります。有効にした機能は、このブラウザのすべてのユーザーに適用されます。企業の管理者の場合は、本番環境でこれらのフラグを使用しないでください。</translation>
++<translation id="3315713389141071503">システム全体に適用されるフラグは、所有者（<ph name="OWNER_EMAIL" />）のみが設定できます</translation>
++<translation id="4292213515608230699">一致する実験的な機能はありません</translation>
++<translation id="4904140088524523098">サポートされていない機能</translation>
+ </translationbundle>
+\ No newline at end of file
+diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+--- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
++++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+@@ -359,7 +359,7 @@
+                                 email,
+                                 this,
+                                 LumoErrorReporter.Kind.TIMEOUT,
+-                                "timed out waiting for the key retrieval service");
++                                "鍵取得サービスからの応答がタイムアウトしました");
+                     }
+ 
+                     @Override
+@@ -546,7 +546,7 @@
+         } catch (RemoteException e) {
+             Log.w(TAG, "startUxFlow: FAILED stage=service-call, the call threw", e);
+             completeFromFallbackOrFail(
+-                    email, op, LumoErrorReporter.Kind.SERVICE_ERROR, "startUxFlow call failed");
++                    email, op, LumoErrorReporter.Kind.SERVICE_ERROR, "本人確認フローの開始に失敗しました");
+         }
+     }
+ 
+@@ -567,8 +567,8 @@
+     }
+ 
+     private static String describeStatus(Status status) {
+-        if (status == null) return "no status returned by the service";
+-        return "status " + status.getStatusCode() + ": " + status.getStatusMessage();
++        if (status == null) return "サービスからステータスが返りませんでした";
++        return "ステータス " + status.getStatusCode() + ": " + status.getStatusMessage();
+     }
+ 
+     private void completeFromFallbackOrFail(
+@@ -583,7 +583,7 @@
+             op.fail(
+                     new TrustedVaultFailureException(
+                             kindHint != null ? kindHint : LumoErrorReporter.Kind.UNKNOWN,
+-                            detail != null ? detail : "No key retrieval intent available"));
++                            detail != null ? detail : "本人確認画面を開くための情報がありません"));
+         }
+     }
+ 
+@@ -642,7 +642,7 @@
+                                 + TIMEOUT_MS
+                                 + "ms");
+                 mLastConnectFailureKind = LumoErrorReporter.Kind.TIMEOUT;
+-                mLastConnectFailureDetail = "timed out connecting to the key retrieval service";
++                mLastConnectFailureDetail = "鍵取得サービスへの接続がタイムアウトしました";
+                 LumoErrorReporter.reportBackgroundError(LumoErrorReporter.Kind.TIMEOUT);
+                 teardownConnection();
+                 failConnectionWaiters();
+@@ -710,10 +710,10 @@
+             Log.w(TAG, "bindService threw for " + attempt.description, e);
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
+-                    "bindService threw for " + attempt.description);
++                    "MicroG サービスへの接続開始で例外が発生しました（" + attempt.description + "）");
+         }
+         if (!accepted) {
+-            Log.w(TAG, "bindService returned false for " + attempt.description);
++            Log.w(TAG, "MicroG サービスへの接続を開始できませんでした（" + attempt.description + "）");
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
+                     "bindService returned false for " + attempt.description);
+@@ -772,7 +772,7 @@
+         if (broker == null) {
+             Log.w(TAG, "connect: FAILED stage=handshake, the bound binder is not a GMS broker");
+             recordConnectFailure(
+-                    LumoErrorReporter.Kind.SERVICE_ERROR, "bound binder is not a GMS broker");
++                    LumoErrorReporter.Kind.SERVICE_ERROR, "接続先が MicroG のサービスではありませんでした");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+@@ -814,7 +814,7 @@
+         } catch (RemoteException e) {
+             Log.w(TAG, "connect: FAILED stage=handshake, the getService call threw", e);
+             recordConnectFailure(
+-                    LumoErrorReporter.Kind.SERVICE_ERROR, "broker getService call failed");
++                    LumoErrorReporter.Kind.SERVICE_ERROR, "MicroG サービスの取得に失敗しました");
+             tryBindAttempt(attemptIndex + 1);
+         }
+     }
+@@ -830,7 +830,7 @@
+                     "connect: FAILED stage=handshake, broker refused with status " + statusCode);
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.HANDSHAKE_REFUSED,
+-                    "broker handshake refused with status " + statusCode);
++                    "MicroG サービスが接続を受け付けませんでした（ステータス " + statusCode + "）");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+@@ -842,7 +842,7 @@
+                             + " retrieval service");
+             recordConnectFailure(
+                     LumoErrorReporter.Kind.SERVICE_ERROR,
+-                    "handshake returned an unusable service binder");
++                    "MicroG サービスから利用できない応答が返りました");
+             tryBindAttempt(attemptIndex + 1);
+             return;
+         }
+diff --git a/components/webui/about/resources/about_credits.js b/components/webui/about/resources/about_credits.js
+--- a/components/webui/about/resources/about_credits.js
++++ b/components/webui/about/resources/about_credits.js
+@@ -9,6 +9,28 @@
+ /* eslint-enable no-restricted-properties */
+ 
+ document.addEventListener('DOMContentLoaded', function() {
++  // The credits page is generated from a template with hard-coded
++  // English labels and no $i18n wiring. When the UI language is
++  // Japanese, swap the visible labels (the license texts
++  // themselves stay as they are); other locales keep English.
++  if (navigator.language && navigator.language.startsWith('ja')) {
++    document.title = 'クレジット';
++    const pageTitle = document.querySelector('.page-title');
++    if (pageTitle) {
++      pageTitle.textContent = 'クレジット';
++    }
++    $('print-link').textContent = '印刷';
++    document.querySelectorAll('.homepage a').forEach(function(link) {
++      link.textContent = 'ホームページ';
++    });
++    const style = document.createElement('style');
++    style.textContent =
++        "label.show::after { content: 'ライセンスを表示'; }" +
++        "label.show-all::after { content: 'すべてのライセンスを表示'; }" +
++        "label.show:has(input:checked)::after " +
++        "{ content: 'ライセンスを非表示'; }";
++    document.head.appendChild(style);
++  }
+   $('print-link').hidden = false;
+   $('print-link').onclick = function() {
+     window.print();
