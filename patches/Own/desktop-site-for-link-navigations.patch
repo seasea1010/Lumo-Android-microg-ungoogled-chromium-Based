@@ -19,16 +19,15 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabWebConte
              if (!navigation.isSameDocument()) {
                  mTab.didStartPageLoad(navigation.getUrl());
                  mTab.setNavigationStartMs(navigation.getNavigationStartMs());
-@@ -307,6 +310,36 @@
+@@ -307,6 +310,40 @@
              }
          }
  
 +
-+        private @Nullable GURL mUserAgentReissuedUrl;
++        private @UserAgentOverrideOption int mAppliedUserAgentOption =
++                UserAgentOverrideOption.INHERIT;
 +
 +        private void maybeApplyDesktopSiteSetting(NavigationHandle navigation) {
-+            GURL reissued = mUserAgentReissuedUrl;
-+            mUserAgentReissuedUrl = null;
 +            WebContents webContents = mTab.getWebContents();
 +            if (navigation.isSameDocument() || navigation.isPost() || webContents == null) {
 +                return;
@@ -38,8 +37,13 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabWebConte
 +            if (!"http".equals(scheme) && !"https".equals(scheme)) return;
 +            @UserAgentOverrideOption
 +            int option = mTab.calculateUserAgentOverrideOption(url);
-+            if (option == UserAgentOverrideOption.INHERIT || url.equals(reissued)) return;
-+            mUserAgentReissuedUrl = url;
++            // The UA override persists on the NavigationController, so only
++            // reissue when the wanted option actually changes. Reissuing on
++            // every navigation reload-loops when the server redirects the
++            // reissued load to a different URL.
++            if (option == UserAgentOverrideOption.INHERIT
++                    || option == mAppliedUserAgentOption) return;
++            mAppliedUserAgentOption = option;
 +            webContents
 +                    .getNavigationController()
 +                    .setUseDesktopUserAgent(
