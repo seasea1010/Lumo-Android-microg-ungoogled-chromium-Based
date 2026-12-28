@@ -1,0 +1,3 @@
+ffmpeg-add-hevc-ffmpeg-decoder-parser.patch
+ffmpeg-add-ac3-eac3-ffmpeg-decoders.patch
+ffmpeg-fix-android-x86-disable-hevc-nasm.patch
