@@ -1,0 +1,125 @@
+subject: Thorium2024 Android: browser/privacy default prefs
+
+Android-meaningful Thorium default-pref patches, shared code only:
+- thorium-browser-ui-default-prefs: home button on, Do Not Track
+  registered default on (same value the existing
+  lumo-tracking-protection-strict-defaults writes once; registered
+  default makes it stick for fresh profiles), WebRTC IP handling
+  default = public+private interfaces only (no mDNS/host candidate
+  leak beyond that), WebRTC text log collection off.
+- bookmark-default-prefs: bookmark bar on (tablet), tab groups not
+  shown in bookmark bar.
+- quiet-notification-defaults: quiet notification permission UI on,
+  notification CPSS off.
+- disable-alternate-error-pages-by-default: no Google alternate
+  error pages (navigation error correction fetch).
+- prevent-url-elisions-by-default: omnibox shows the full URL
+  (anti-phishing; Android omnibox honours the same pref).
+---
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index d2264ce903105..a29b45f05fcd3 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -124,7 +124,7 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+ 
+   registry->RegisterBooleanPref(prefs::kHomePageIsNewTabPage, true,
+                                 pref_registration_flags);
+-  registry->RegisterBooleanPref(prefs::kShowHomeButton, false,
++  registry->RegisterBooleanPref(prefs::kShowHomeButton, true,
+                                 pref_registration_flags);
+   registry->RegisterBooleanPref(prefs::kSplitViewDragAndDropEnabled, true,
+                                 pref_registration_flags);
+@@ -151,20 +151,21 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterDictionaryPref(prefs::kBrowserWindowPlacementPopup);
+   registry->RegisterDictionaryPref(prefs::kAppWindowPlacement);
+   registry->RegisterBooleanPref(
+-      prefs::kEnableDoNotTrack, false,
++      prefs::kEnableDoNotTrack, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+   registry->RegisterBooleanPref(prefs::kPrintPreviewUseSystemDefaultPrinter,
+                                 false);
+ #endif
+-  registry->RegisterStringPref(prefs::kWebRTCIPHandlingPolicy,
+-                               blink::kWebRTCIPHandlingDefault);
++  registry->RegisterStringPref(
++      prefs::kWebRTCIPHandlingPolicy,
++      blink::kWebRTCIPHandlingDefaultPublicAndPrivateInterfaces);
+   registry->RegisterListPref(prefs::kWebRTCIPHandlingUrl, base::ListValue());
+   registry->RegisterBooleanPref(prefs::kWebRTCPostQuantumKeyAgreement, false);
+   registry->RegisterStringPref(prefs::kWebRTCUDPPortRange, std::string());
+   registry->RegisterBooleanPref(prefs::kWebRtcEventLogCollectionAllowed, false);
+   registry->RegisterListPref(prefs::kWebRtcLocalIpsAllowedUrls);
+-  registry->RegisterBooleanPref(prefs::kWebRtcTextLogCollectionAllowed, true);
++  registry->RegisterBooleanPref(prefs::kWebRtcTextLogCollectionAllowed, false);
+   registry->RegisterListPref(
+       prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
+       base::ListValue());
+diff --git a/components/bookmarks/browser/bookmark_utils.cc b/components/bookmarks/browser/bookmark_utils.cc
+index d8f32a1ca60e4..be78d0b2c703d 100644
+--- a/components/bookmarks/browser/bookmark_utils.cc
++++ b/components/bookmarks/browser/bookmark_utils.cc
+@@ -451,7 +451,7 @@ bool DoesBookmarkContainWords(const std::u16string& title,
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(
+-      prefs::kShowBookmarkBar, false,
++      prefs::kShowBookmarkBar, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   // `BookmarkBarVisibilityState::kOnlyShowOnNtp` is equivalent to
+   // `kShowBookmarkBar` set to false.
+@@ -464,7 +464,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+       prefs::kShowAppsShortcutInBookmarkBar, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+-      prefs::kShowTabGroupsInBookmarkBar, true,
++      prefs::kShowTabGroupsInBookmarkBar, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+       prefs::kShowManagedBookmarksInBookmarkBar, true,
+diff --git a/chrome/browser/permissions/quiet_notification_permission_ui_state.cc b/chrome/browser/permissions/quiet_notification_permission_ui_state.cc
+index 105ec6f8aff76..e82d3dbe49c17 100644
+--- a/chrome/browser/permissions/quiet_notification_permission_ui_state.cc
++++ b/chrome/browser/permissions/quiet_notification_permission_ui_state.cc
+@@ -15,7 +15,7 @@ void QuietNotificationPermissionUiState::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+   // TODO(crbug.com/40097905): Consider making this syncable.
+   registry->RegisterBooleanPref(prefs::kEnableQuietNotificationPermissionUi,
+-                                /*default_value=*/false);
++                                /*default_value=*/true);
+   registry->RegisterBooleanPref(prefs::kEnableQuietGeolocationPermissionUi,
+                                 /*default_value=*/false);
+   registry->RegisterBooleanPref(
+@@ -24,7 +24,7 @@ void QuietNotificationPermissionUiState::RegisterProfilePrefs(
+   registry->RegisterTimePref(prefs::kQuietNotificationPermissionUiDisabledTime,
+                              base::Time());
+   registry->RegisterBooleanPref(prefs::kEnableNotificationCPSS,
+-                                /*default_value=*/true);
++                                /*default_value=*/false);
+   registry->RegisterBooleanPref(prefs::kEnableGeolocationCPSS,
+                                 /*default_value=*/true);
+   registry->RegisterBooleanPref(
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index 03ba94e741ae4..5ca40a4f814e9 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -646,7 +646,7 @@ void ProfileNetworkContextService::ConfigureNetworkContextParams(
+ void ProfileNetworkContextService::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(embedder_support::kAlternateErrorPagesEnabled,
+-                                true);
++                                false);
+   registry->RegisterBooleanPref(prefs::kQuicAllowed, true);
+   registry->RegisterBooleanPref(prefs::kGloballyScopeHTTPAuthCacheEnabled,
+                                 false);
+diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+index a6bd0f07542fd..d5c00ce5df7ee 100644
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -320,5 +320,5 @@ TemplateURLService* ChromeLocationBarModelDelegate::GetTemplateURLService() {
+ // static
+ void ChromeLocationBarModelDelegate::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterBooleanPref(omnibox::kPreventUrlElisionsInOmnibox, false);
++  registry->RegisterBooleanPref(omnibox::kPreventUrlElisionsInOmnibox, true);
+ }
