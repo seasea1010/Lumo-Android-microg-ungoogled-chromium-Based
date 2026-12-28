@@ -4,6 +4,24 @@
 
 --- a/components/gcm_driver/instance_id/android/java/src/org/chromium/components/gcm_driver/instance_id/InstanceIDBridge.java
 +++ b/components/gcm_driver/instance_id/android/java/src/org/chromium/components/gcm_driver/instance_id/InstanceIDBridge.java
+@@ -78,7 +78,7 @@ public class InstanceIDBridge {
+         new BridgeAsyncTask<String>() {
+             @Override
+             protected String doBackgroundWork() {
+-                return mInstanceID.getId();
++                return mInstanceID == null ? "" : mInstanceID.getId();
+             }
+ 
+             @Override
+@@ -94,7 +94,7 @@ public class InstanceIDBridge {
+         new BridgeAsyncTask<Long>() {
+             @Override
+             protected Long doBackgroundWork() {
+-                return mInstanceID.getCreationTime();
++                return mInstanceID == null ? 0L : mInstanceID.getCreationTime();
+             }
+ 
+             @Override
 @@ -130,7 +130,10 @@ public class InstanceIDBridge {
                              SubscriptionFlagManager.buildSubscriptionUniqueId(
                                      mSubtype, authorizedEntity),
@@ -16,3 +34,21 @@
                  } catch (IOException ex) {
                      return "";
                  }
+@@ -153,7 +156,7 @@ public class InstanceIDBridge {
+             @Override
+             protected Boolean doBackgroundWork() {
+                 try {
+-                    mInstanceID.deleteToken(authorizedEntity, scope);
++                    if (mInstanceID != null) mInstanceID.deleteToken(authorizedEntity, scope);
+                     String subscriptionId =
+                             LazySubscriptionsManager.buildSubscriptionUniqueId(
+                                     mSubtype, authorizedEntity);
+@@ -185,7 +188,7 @@ public class InstanceIDBridge {
+             @Override
+             protected Boolean doBackgroundWork() {
+                 try {
+-                    mInstanceID.deleteInstanceID();
++                    if (mInstanceID != null) mInstanceID.deleteInstanceID();
+                     return true;
+                 } catch (IOException ex) {
+                     return false;
