@@ -1,0 +1,1193 @@
+subject: Add Lumo Embed link flag and session (desktop 0059 port)
+
+Android form of desktop patch 0059. The desktop form is launched by a
+host with --lumo-embed=<pipe name> and parks its window offscreen;
+Android has no offscreen window and no host-created pipe, so the link
+is an explicit opt-in instead: off by default, enabled in Settings >
+Privacy and security, where the user names the one allowed source app
+by package name. The session service listens on an abstract-namespace
+local socket only (same device, never a network socket, never
+reachable from another device). A connection must come from the
+allowed package (verified from the socket peer uid, not a claimed
+name) and present the authentication token, which is generated on the
+device, shown in the settings dialog, stored encrypted with an
+AndroidKeyStore key, and regenerable (regenerating disconnects the
+session and invalidates the old token). Nothing is baked into the
+build. Single session, 8 KiB line cap, ping/status/bye protocol with
+a handler registry that capture (0060) and input (0061) plug into.
+While the startup password lock is locked every command is rejected.
+An ongoing notification names the allowed app and can stop and
+disable the link. Series: after lumo-launch-notify-android (uses its
+settings-row and onResume context; also depends on the startup lock).
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index d8b2e02..6af75d8 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -36,6 +36,8 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/KeyboardShortcuts.java",
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index c68663e..438641b 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1283,6 +1283,12 @@ by a child template that "extends" this file.
+         <service android:name="org.chromium.chrome.browser.tracing.TracingNotificationService"
+             android:exported="false"/>
+ 
++        <!-- Lumo Embed link (desktop patch 0059 port): same-device local
++             socket session service. Not exported; started only when the
++             user enables the link in settings. -->
++        <service android:name="org.chromium.chrome.browser.lumo.LumoEmbedService"
++            android:exported="false"/>
++
+         <service android:name="org.chromium.chrome.browser.app.bluetooth.BluetoothNotificationService"
+             android:exported="false"/>
+ 
+diff --git a/chrome/android/java/res/xml/privacy_preferences.xml b/chrome/android/java/res/xml/privacy_preferences.xml
+index 47f7b00..347a69f 100644
+--- a/chrome/android/java/res/xml/privacy_preferences.xml
++++ b/chrome/android/java/res/xml/privacy_preferences.xml
+@@ -50,6 +50,10 @@ found in the LICENSE file.
+         android:key="lumo_startup_lock"
+         android:title="@string/lumo_startup_lock_title"
+         android:summary="@string/lumo_startup_lock_summary_off" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_embed"
++        android:title="@string/lumo_embed_title"
++        android:summary="@string/lumo_embed_summary_off" />
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="lumo_launch_notify"
+         android:title="@string/lumo_launch_notify_title"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index 31c5bca..a15ac04 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -81,6 +81,7 @@ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.ActivityTabProvider;
+ import org.chromium.chrome.browser.ActivityUtils;
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
++import org.chromium.chrome.browser.lumo.LumoEmbed;
+ import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
+ import org.chromium.chrome.browser.ChromeActivitySessionTracker;
+@@ -1902,6 +1903,10 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+         // opt-in, user-configured destination, first launch only.
+         // No-op while locked; the unlock path calls it again.
+         LumoLaunchNotify.maybeNotify(this);
++        // Lumo (Embed link, desktop patch 0059 port): start the
++        // same-device session service when the user enabled it in
++        // settings. No-op when off (the default).
++        LumoEmbed.maybeStart(this);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+new file mode 100644
+index 0000000..6ad547a
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java
+@@ -0,0 +1,541 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.content.ClipData;
++import android.content.ClipDescription;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.content.pm.PackageManager;
++import android.os.Build;
++import android.os.PersistableBundle;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.text.InputType;
++import android.util.Base64;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++
++import java.nio.charset.StandardCharsets;
++import java.security.KeyStore;
++import java.security.MessageDigest;
++import java.security.SecureRandom;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.regex.Pattern;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++
++/**
++ * Lumo Embed link for Android: the Android form of desktop patches
++ * 0059-0061 (flag/session, capture, input).
++ *
++ * <p>The desktop form is launched by a host process with
++ * {@code --lumo-embed=<pipe name>}, parks its window offscreen, and
++ * streams frames plus input over a named pipe. None of that shape
++ * exists on Android: there is no offscreen window to park, no pipe a
++ * host can create for us, and screen capture / input injection are
++ * gated by the system consent flows. The Android form therefore keeps
++ * the function (a same-device host app can talk to the browser, ask
++ * for frames, and send input) under the platform consent model:
++ *
++ * <ul>
++ *   <li>Off by default. The user enables it in Settings &gt; Privacy
++ *       and security and explicitly names the one allowed source app
++ *       by package name. Nothing is baked into the build: no token,
++ *       no allowed package, no endpoint.
++ *   <li>Same-device only. The server is an abstract-namespace local
++ *       socket ({@link #SOCKET_NAME}); it is not a network socket, so
++ *       it cannot be reached from another device or published on any
++ *       network. There is deliberately no TCP listener.
++ *   <li>The peer is verified twice: the socket peer credentials must
++ *       belong to the allowed package (checked against the peer uid,
++ *       not a self-reported string), and the first protocol line must
++ *       present the authentication token. The token is generated on
++ *       the device, shown in the settings dialog so the user can give
++ *       it to the host app, stored encrypted with an AndroidKeyStore
++ *       key, and can be regenerated at any time (regenerating
++ *       disconnects the current session and invalidates the old
++ *       token immediately).
++ *   <li>Capture (patch 0060) additionally requires its own toggle and
++ *       the MediaProjection system consent dialog for every capture
++ *       session. Input (patch 0061) additionally requires its own
++ *       toggle and the user enabling the accessibility service in
++ *       system settings. Without those consents the commands are
++ *       rejected, so silent capture and silent operation are not
++ *       possible through this link.
++ *   <li>While the startup password lock (desktop patch 0019 port) is
++ *       enabled and locked, every command is rejected and the session
++ *       is dropped.
++ * </ul>
++ *
++ * <p>Protocol (one command per line, UTF-8, lines capped at 8 KiB like
++ * the desktop form): the peer sends {@code auth <token>} first and
++ * receives {@code hello 1}. Then {@code ping} -&gt; {@code pong},
++ * {@code status} -&gt; {@code status ...}, {@code bye} closes.
++ * Capture and input commands are handled by handlers registered from
++ * patches 0060 and 0061. Unknown commands get {@code error
++ * unknown_command}; command lines are never logged whole (they may
++ * carry a URL or typed text).
++ */
++@NullMarked
++public final class LumoEmbed {
++    /** Abstract-namespace local socket name. Same-device only. */
++    public static final String SOCKET_NAME = "lumo-embed";
++
++    static final String PREFS_NAME = "lumo_embed";
++    static final String KEY_ENABLED = "enabled";
++    private static final String KEY_ALLOWED_PACKAGE = "allowed_package";
++    private static final String KEY_TOKEN_ENCRYPTED = "token_encrypted";
++    private static final String KEYSTORE_ALIAS = "lumo_embed_token_key";
++    private static final Pattern PACKAGE_PATTERN =
++            Pattern.compile("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+");
++    private static final int TOKEN_BYTES = 32;
++
++    /** Sends one protocol line to the connected host. Thread-safe. */
++    public interface SessionWriter {
++        void sendLine(String line);
++    }
++
++    /**
++     * A capture/input command handler registered by patches 0060/0061.
++     * {@code handle} returns true when the line was its command (even
++     * when rejected for missing consent, after sending an error line).
++     */
++    public interface CommandHandler {
++        boolean handle(Context context, SessionWriter writer, String line);
++
++        /** Short {@code key=value} token included in the status line. */
++        String statusToken(Context context);
++
++        /** Called when the host session ends for any reason. */
++        void onSessionClosed();
++    }
++
++    private static final List<CommandHandler> sHandlers = new ArrayList<>();
++
++    private LumoEmbed() {}
++
++    public static synchronized void registerHandler(CommandHandler handler) {
++        if (!sHandlers.contains(handler)) sHandlers.add(handler);
++    }
++
++    static synchronized List<CommandHandler> handlers() {
++        return new ArrayList<>(sHandlers);
++    }
++
++    static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext()
++                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    public static boolean isEnabled(Context context) {
++        SharedPreferences prefs = prefs(context);
++        return prefs.getBoolean(KEY_ENABLED, false)
++                && prefs.getString(KEY_ALLOWED_PACKAGE, null) != null
++                && prefs.getString(KEY_TOKEN_ENCRYPTED, null) != null;
++    }
++
++    public static @Nullable String allowedPackage(Context context) {
++        return prefs(context).getString(KEY_ALLOWED_PACKAGE, null);
++    }
++
++    /** String resource describing the current state for the settings row. */
++    public static int settingsSummaryRes(Context context) {
++        return isEnabled(context)
++                ? R.string.lumo_embed_summary_on
++                : R.string.lumo_embed_summary_off;
++    }
++
++    /**
++     * Starts the session service when the link is enabled. Called from
++     * the browser activity's onResume (a foreground context, as Android
++     * requires for starting a service) and from the settings dialog.
++     * No-op when disabled or already running.
++     */
++    public static void maybeStart(Context context) {
++        if (!isEnabled(context) || LumoEmbedService.isRunning()) return;
++        context.startService(new Intent(context, LumoEmbedService.class));
++    }
++
++    /** Stops the service and drops any connected session. */
++    public static void stop(Context context) {
++        LumoEmbedService.disconnectSession();
++        context.stopService(new Intent(context, LumoEmbedService.class));
++    }
++
++    /** True when the startup lock is on and still locked. */
++    static boolean isLockedOut(Context context) {
++        return LumoStartupLock.isEnabled(context) && !LumoStartupLock.isUnlocked();
++    }
++
++    /**
++     * Dispatches one authenticated command line. Returns false when the
++     * session should close (bye, or locked out).
++     */
++    static boolean dispatch(Context context, SessionWriter writer, String line) {
++        if (isLockedOut(context)) {
++            writer.sendLine("error locked");
++            return false;
++        }
++        if (line.equals("ping")) {
++            writer.sendLine("pong");
++            return true;
++        }
++        if (line.equals("status")) {
++            StringBuilder status = new StringBuilder("status connected");
++            for (CommandHandler handler : handlers()) {
++                status.append(' ').append(handler.statusToken(context));
++            }
++            writer.sendLine(status.toString());
++            return true;
++        }
++        if (line.equals("bye")) {
++            writer.sendLine("bye");
++            return false;
++        }
++        for (CommandHandler handler : handlers()) {
++            if (handler.handle(context, writer, line)) return true;
++        }
++        // Never log the whole line: it may carry a URL or typed text.
++        writer.sendLine("error unknown_command");
++        return true;
++    }
++
++    static void notifySessionClosed() {
++        for (CommandHandler handler : handlers()) {
++            handler.onSessionClosed();
++        }
++    }
++
++    // ---- Token ----
++
++    /** The current token, decrypted for display/comparison, or null. */
++    static @Nullable String currentToken(Context context) {
++        String stored = prefs(context).getString(KEY_TOKEN_ENCRYPTED, null);
++        if (stored == null) return null;
++        byte[] plain = decryptWithKeystore(stored);
++        if (plain == null) return null;
++        String token = new String(plain, StandardCharsets.UTF_8);
++        Arrays.fill(plain, (byte) 0);
++        return token;
++    }
++
++    /** Constant-time token check for the auth line. */
++    static boolean tokenMatches(Context context, String presented) {
++        String expected = currentToken(context);
++        if (expected == null || presented.isEmpty()) return false;
++        return MessageDigest.isEqual(
++                expected.getBytes(StandardCharsets.UTF_8),
++                presented.getBytes(StandardCharsets.UTF_8));
++    }
++
++    /**
++     * Generates a fresh token on the device, stores it encrypted, and
++     * disconnects any current session so the old token stops working
++     * immediately. Returns the new token for display, or null on error.
++     */
++    static @Nullable String regenerateToken(Context context) {
++        byte[] raw = new byte[TOKEN_BYTES];
++        new SecureRandom().nextBytes(raw);
++        String token =
++                Base64.encodeToString(raw, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
++        Arrays.fill(raw, (byte) 0);
++        String encrypted = encryptWithKeystore(token.getBytes(StandardCharsets.UTF_8));
++        if (encrypted == null) return null;
++        prefs(context).edit().putString(KEY_TOKEN_ENCRYPTED, encrypted).commit();
++        LumoEmbedService.disconnectSession();
++        return token;
++    }
++
++    private static @Nullable SecretKey keystoreKey(boolean create) {
++        try {
++            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
++            keyStore.load(null);
++            if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
++                return (SecretKey) keyStore.getKey(KEYSTORE_ALIAS, null);
++            }
++            if (!create) return null;
++            KeyGenerator generator =
++                    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
++            generator.init(
++                    new KeyGenParameterSpec.Builder(
++                                    KEYSTORE_ALIAS,
++                                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                            .build());
++            return generator.generateKey();
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static @Nullable String encryptWithKeystore(byte[] plain) {
++        try {
++            SecretKey key = keystoreKey(true);
++            if (key == null) return null;
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key);
++            byte[] iv = cipher.getIV();
++            byte[] body = cipher.doFinal(plain);
++            byte[] joined = new byte[iv.length + body.length];
++            System.arraycopy(iv, 0, joined, 0, iv.length);
++            System.arraycopy(body, 0, joined, iv.length, body.length);
++            return Base64.encodeToString(joined, Base64.NO_WRAP);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static @Nullable byte[] decryptWithKeystore(String stored) {
++        try {
++            SecretKey key = keystoreKey(false);
++            if (key == null) return null;
++            byte[] joined = Base64.decode(stored, Base64.NO_WRAP);
++            if (joined.length <= 12) return null;
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(
++                    Cipher.DECRYPT_MODE,
++                    key,
++                    new GCMParameterSpec(128, joined, 0, 12));
++            return cipher.doFinal(joined, 12, joined.length - 12);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    // ---- Settings dialog ----
++
++    static boolean isValidPackageName(String name) {
++        return PACKAGE_PATTERN.matcher(name).matches();
++    }
++
++    static boolean isPackageInstalled(Context context, String name) {
++        try {
++            context.getPackageManager().getPackageInfo(name, 0);
++            return true;
++        } catch (PackageManager.NameNotFoundException e) {
++            return false;
++        }
++    }
++
++    public static void showSettingsDialog(Activity activity, Runnable onChanged) {
++        SharedPreferences prefs = prefs(activity);
++        int padding = (int) (16 * activity.getResources().getDisplayMetrics().density);
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        layout.setPadding(padding, padding, padding, padding);
++
++        TextView message = new TextView(activity);
++        message.setText(R.string.lumo_embed_settings_message);
++        layout.addView(message);
++
++        CheckBox enable = new CheckBox(activity);
++        enable.setText(R.string.lumo_embed_enable);
++        enable.setChecked(prefs.getBoolean(KEY_ENABLED, false));
++        layout.addView(enable);
++
++        TextView packageLabel = new TextView(activity);
++        packageLabel.setText(R.string.lumo_embed_allowed_package_label);
++        layout.addView(packageLabel);
++        EditText packageField = new EditText(activity);
++        packageField.setHint(R.string.lumo_embed_allowed_package_hint);
++        packageField.setInputType(
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        packageField.setSingleLine(true);
++        packageField.setText(prefs.getString(KEY_ALLOWED_PACKAGE, ""));
++        layout.addView(packageField);
++
++        TextView socketLabel = new TextView(activity);
++        socketLabel.setText(
++                activity.getString(R.string.lumo_embed_socket_label) + " " + SOCKET_NAME);
++        layout.addView(socketLabel);
++
++        TextView tokenLabel = new TextView(activity);
++        tokenLabel.setText(R.string.lumo_embed_token_label);
++        layout.addView(tokenLabel);
++        TextView tokenView = new TextView(activity);
++        tokenView.setTextIsSelectable(true);
++        String existingToken = currentToken(activity);
++        tokenView.setText(
++                existingToken != null
++                        ? existingToken
++                        : activity.getString(R.string.lumo_embed_token_none));
++        layout.addView(tokenView);
++
++        Button copyToken = new Button(activity);
++        copyToken.setText(R.string.lumo_embed_token_copy);
++        copyToken.setOnClickListener(
++                v -> {
++                    String token = currentToken(activity);
++                    if (token == null) return;
++                    ClipboardManager clipboard =
++                            (ClipboardManager)
++                                    activity.getSystemService(Context.CLIPBOARD_SERVICE);
++                    if (clipboard == null) return;
++                    ClipData clip = ClipData.newPlainText("lumo-embed-token", token);
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                        PersistableBundle extras = new PersistableBundle();
++                        extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
++                        clip.getDescription().setExtras(extras);
++                    }
++                    clipboard.setPrimaryClip(clip);
++                    Toast.makeText(
++                                    activity,
++                                    R.string.lumo_embed_token_copied,
++                                    Toast.LENGTH_SHORT)
++                            .show();
++                });
++        layout.addView(copyToken);
++
++        Button regenerate = new Button(activity);
++        regenerate.setText(R.string.lumo_embed_token_regenerate);
++        regenerate.setOnClickListener(
++                v ->
++                        new AlertDialog.Builder(
++                                        activity,
++                                        R.style
++                                                .ThemeOverlay_BrowserUI_AlertDialog_NoActionBar)
++                                .setMessage(R.string.lumo_embed_token_regenerate_confirm)
++                                .setPositiveButton(
++                                        R.string.lumo_embed_token_regenerate,
++                                        (d, w) -> {
++                                            String token = regenerateToken(activity);
++                                            if (token == null) {
++                                                Toast.makeText(
++                                                                activity,
++                                                                R.string
++                                                                        .lumo_embed_token_error,
++                                                                Toast.LENGTH_LONG)
++                                                        .show();
++                                                return;
++                                            }
++                                            tokenView.setText(token);
++                                            Toast.makeText(
++                                                            activity,
++                                                            R.string
++                                                                    .lumo_embed_token_regenerated,
++                                                            Toast.LENGTH_LONG)
++                                                    .show();
++                                            onChanged.run();
++                                        })
++                                .setNegativeButton(R.string.lumo_embed_cancel, null)
++                                .show());
++        layout.addView(regenerate);
++
++        TextView status = new TextView(activity);
++        status.setText(
++                LumoEmbedService.isConnected()
++                        ? R.string.lumo_embed_status_connected
++                        : LumoEmbedService.isRunning()
++                                ? R.string.lumo_embed_status_waiting
++                                : R.string.lumo_embed_status_stopped);
++        layout.addView(status);
++
++        // Capture/input sections are appended here by patches 0060/0061.
++
++        ScrollView scroll = new ScrollView(activity);
++        scroll.addView(layout);
++
++        AlertDialog dialog =
++                new AlertDialog.Builder(
++                                activity,
++                                R.style.ThemeOverlay_BrowserUI_AlertDialog_NoActionBar)
++                        .setTitle(R.string.lumo_embed_title)
++                        .setView(scroll)
++                        .setPositiveButton(R.string.lumo_embed_save, null)
++                        .setNegativeButton(R.string.lumo_embed_cancel, null)
++                        .create();
++        dialog.show();
++
++        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++                .setOnClickListener(
++                        v -> {
++                            String pkg = packageField.getText().toString().trim();
++                            if (enable.isChecked()) {
++                                if (!isValidPackageName(pkg)) {
++                                    Toast.makeText(
++                                                    activity,
++                                                    R.string.lumo_embed_package_invalid,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                    return;
++                                }
++                                if (!isPackageInstalled(activity, pkg)) {
++                                    Toast.makeText(
++                                                    activity,
++                                                    R.string.lumo_embed_package_not_installed,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                    return;
++                                }
++                                if (currentToken(activity) == null) {
++                                    // First enable: generate the token on the
++                                    // device and show it before saving, so
++                                    // the user can hand it to the host app.
++                                    String token = regenerateToken(activity);
++                                    if (token == null) {
++                                        Toast.makeText(
++                                                        activity,
++                                                        R.string.lumo_embed_token_error,
++                                                        Toast.LENGTH_LONG)
++                                                .show();
++                                        return;
++                                    }
++                                    tokenView.setText(token);
++                                    Toast.makeText(
++                                                    activity,
++                                                    R.string.lumo_embed_token_generated,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                    return;
++                                }
++                            }
++                            prefs.edit()
++                                    .putBoolean(KEY_ENABLED, enable.isChecked())
++                                    .putString(KEY_ALLOWED_PACKAGE, pkg)
++                                    .commit();
++                            if (enable.isChecked()) {
++                                requestNotificationPermission(activity);
++                                // Restart so a changed allowed package or
++                                // token takes effect immediately.
++                                stop(activity);
++                                maybeStart(activity);
++                            } else {
++                                stop(activity);
++                            }
++                            dialog.dismiss();
++                            onChanged.run();
++                        });
++    }
++
++    private static void requestNotificationPermission(Activity activity) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
++                && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
++                        != PackageManager.PERMISSION_GRANTED) {
++            activity.requestPermissions(
++                    new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 0);
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java
+new file mode 100644
+index 0000000..8c1ac78
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java
+@@ -0,0 +1,372 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Notification;
++import android.app.NotificationChannel;
++import android.app.NotificationManager;
++import android.app.PendingIntent;
++import android.app.Service;
++import android.content.Context;
++import android.content.Intent;
++import android.net.LocalServerSocket;
++import android.net.LocalSocket;
++import android.os.IBinder;
++import android.util.Log;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++
++import java.io.BufferedReader;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Session service for the Lumo Embed link (desktop patch 0059 port).
++ *
++ * <p>Listens on an abstract-namespace local socket only. That is a
++ * same-device IPC channel, not a network socket: it has no IP address,
++ * cannot be reached from another device, and is never published on a
++ * network. A connection is accepted only when all of these hold:
++ *
++ * <ol>
++ *   <li>the link is enabled in settings (off by default),
++ *   <li>the peer credentials' uid belongs to the one allowed package
++ *       the user named in settings (verified from the socket, not
++ *       from anything the peer claims),
++ *   <li>the first line, within {@link #AUTH_TIMEOUT_MS}, is
++ *       {@code auth <token>} with the on-device-generated token
++ *       (constant-time comparison),
++ *   <li>no other session is already connected (single session, like
++ *       the desktop form's single window).
++ * </ol>
++ *
++ * <p>While running it posts an ongoing notification naming the allowed
++ * source app, with a stop action that disables the link. If the user
++ * has not granted the notification permission the notification may not
++ * be shown; the settings dialog still reports the state, and disabling
++ * there always stops the service.
++ */
++@NullMarked
++public final class LumoEmbedService extends Service {
++    private static final String TAG = "LumoEmbed";
++    private static final String CHANNEL_ID = "lumo_embed";
++    private static final int NOTIFICATION_ID = 0x4c454d42; // "LEMB"
++    private static final int MAX_LINE_BYTES = 8192;
++    private static final int AUTH_TIMEOUT_MS = 5000;
++    public static final String ACTION_STOP = "org.chromium.chrome.browser.lumo.EMBED_STOP";
++
++    private static @Nullable LumoEmbedService sInstance;
++
++    private @Nullable LocalServerSocket mServerSocket;
++    private @Nullable LocalSocket mSessionSocket;
++    private @Nullable OutputStream mSessionOut;
++    private final Object mWriteLock = new Object();
++    private volatile boolean mStopping;
++
++    public static boolean isRunning() {
++        return sInstance != null;
++    }
++
++    public static boolean isConnected() {
++        LumoEmbedService instance = sInstance;
++        return instance != null && instance.mSessionSocket != null;
++    }
++
++    /** Drops the connected session, if any. Safe from any thread. */
++    public static void disconnectSession() {
++        LumoEmbedService instance = sInstance;
++        if (instance != null) instance.closeSession();
++    }
++
++    /** Writer handed to command handlers; drops lines when disconnected. */
++    public static LumoEmbed.SessionWriter sessionWriter() {
++        return line -> {
++            LumoEmbedService instance = sInstance;
++            if (instance != null) instance.writeLine(line);
++        };
++    }
++
++    @Override
++    public void onCreate() {
++        super.onCreate();
++        sInstance = this;
++    }
++
++    @Override
++    public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
++        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
++            // The notification stop action disables the link outright,
++            // so a later activity resume does not silently restart it.
++            LumoEmbed.prefs(this).edit().putBoolean(LumoEmbed.KEY_ENABLED, false).commit();
++            stopSelf();
++            return START_NOT_STICKY;
++        }
++        if (!LumoEmbed.isEnabled(this)) {
++            stopSelf();
++            return START_NOT_STICKY;
++        }
++        if (mServerSocket == null) {
++            showOngoingNotification(false);
++            new Thread(this::acceptLoop, "LumoEmbedAccept").start();
++        }
++        // Sticky so a process kill while enabled restarts the listener;
++        // onStartCommand re-checks the enabled flag before listening.
++        return START_STICKY;
++    }
++
++    @Override
++    public void onDestroy() {
++        mStopping = true;
++        closeSession();
++        LocalServerSocket server = mServerSocket;
++        mServerSocket = null;
++        if (server != null) {
++            try {
++                server.close();
++            } catch (IOException ignored) {
++            }
++        }
++        NotificationManager manager =
++                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
++        if (manager != null) manager.cancel(NOTIFICATION_ID);
++        if (sInstance == this) sInstance = null;
++        super.onDestroy();
++    }
++
++    @Nullable
++    @Override
++    public IBinder onBind(@Nullable Intent intent) {
++        return null;
++    }
++
++    private void acceptLoop() {
++        try {
++            mServerSocket = new LocalServerSocket(LumoEmbed.SOCKET_NAME);
++        } catch (IOException e) {
++            Log.w(TAG, "Could not open embed socket", e);
++            stopSelf();
++            return;
++        }
++        while (!mStopping) {
++            LocalSocket socket;
++            try {
++                socket = mServerSocket.accept();
++            } catch (IOException e) {
++                if (!mStopping) Log.w(TAG, "Embed accept failed", e);
++                return;
++            }
++            if (!LumoEmbed.isEnabled(this) || mSessionSocket != null) {
++                // Disabled meanwhile, or single-session rule: reject.
++                closeQuietly(socket);
++                continue;
++            }
++            // One session at a time, handled on its own thread so the
++            // accept loop can reject extra connections while busy.
++            new Thread(() -> handleSession(socket), "LumoEmbedSession").start();
++        }
++    }
++
++    private void handleSession(LocalSocket socket) {
++        try {
++            if (!peerIsAllowed(socket)) {
++                Log.w(TAG, "Embed connection rejected: peer is not the allowed app");
++                writeLineTo(socket, "error peer_not_allowed");
++                closeQuietly(socket);
++                return;
++            }
++            socket.setSoTimeout(AUTH_TIMEOUT_MS);
++            BufferedReader reader =
++                    new BufferedReader(
++                            new InputStreamReader(
++                                    socket.getInputStream(), StandardCharsets.UTF_8));
++            String authLine = readLineCapped(reader);
++            String presented =
++                    authLine != null && authLine.startsWith("auth ")
++                            ? authLine.substring(5).trim()
++                            : "";
++            if (!LumoEmbed.tokenMatches(this, presented)) {
++                Log.w(TAG, "Embed connection rejected: bad token");
++                writeLineTo(socket, "error bad_token");
++                closeQuietly(socket);
++                return;
++            }
++            if (LumoEmbed.isLockedOut(this)) {
++                writeLineTo(socket, "error locked");
++                closeQuietly(socket);
++                return;
++            }
++            socket.setSoTimeout(0);
++            synchronized (mWriteLock) {
++                mSessionSocket = socket;
++                mSessionOut = socket.getOutputStream();
++            }
++            showOngoingNotification(true);
++            writeLine("hello 1");
++            String line;
++            while ((line = readLineCapped(reader)) != null) {
++                if (!LumoEmbed.dispatch(this, sessionWriter(), line)) break;
++            }
++        } catch (IOException e) {
++            Log.i(TAG, "Embed session ended: " + e.getMessage());
++        } finally {
++            boolean wasSession;
++            synchronized (mWriteLock) {
++                wasSession = mSessionSocket == socket;
++                if (wasSession) {
++                    mSessionSocket = null;
++                    mSessionOut = null;
++                }
++            }
++            closeQuietly(socket);
++            if (wasSession) {
++                LumoEmbed.notifySessionClosed();
++                if (!mStopping && LumoEmbed.isEnabled(this)) {
++                    showOngoingNotification(false);
++                }
++            }
++        }
++    }
++
++    /**
++     * Verifies the peer uid belongs to the allowed package. The uid
++     * comes from the socket credentials, so a different app cannot
++     * claim the allowed package name.
++     */
++    private boolean peerIsAllowed(LocalSocket socket) {
++        String allowed = LumoEmbed.allowedPackage(this);
++        if (allowed == null) return false;
++        try {
++            int peerUid = socket.getPeerCredentials().getUid();
++            String[] packages = getPackageManager().getPackagesForUid(peerUid);
++            if (packages == null) return false;
++            for (String pkg : packages) {
++                if (allowed.equals(pkg)) return true;
++            }
++            return false;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /**
++     * Reads one line with the desktop form's 8 KiB cap. Returns null on
++     * EOF or an over-long line (the session is then dropped, so a peer
++     * that never sends a newline cannot grow the buffer without bound).
++     */
++    private @Nullable String readLineCapped(BufferedReader reader) throws IOException {
++        StringBuilder line = new StringBuilder();
++        int c;
++        while ((c = reader.read()) != -1) {
++            if (c == '\n') {
++                int length = line.length();
++                if (length > 0 && line.charAt(length - 1) == '\r') {
++                    line.setLength(length - 1);
++                }
++                return line.toString();
++            }
++            line.append((char) c);
++            if (line.length() > MAX_LINE_BYTES) {
++                Log.w(TAG, "Embed line over 8 KiB, dropping the session");
++                return null;
++            }
++        }
++        return line.length() == 0 ? null : line.toString();
++    }
++
++    private void writeLine(String line) {
++        synchronized (mWriteLock) {
++            OutputStream out = mSessionOut;
++            if (out == null) return;
++            try {
++                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
++                out.flush();
++            } catch (IOException e) {
++                closeSessionLocked();
++            }
++        }
++    }
++
++    private void writeLineTo(LocalSocket socket, String line) {
++        try {
++            OutputStream out = socket.getOutputStream();
++            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
++            out.flush();
++        } catch (IOException ignored) {
++        }
++    }
++
++    private void closeSession() {
++        synchronized (mWriteLock) {
++            closeSessionLocked();
++        }
++    }
++
++    private void closeSessionLocked() {
++        LocalSocket socket = mSessionSocket;
++        mSessionSocket = null;
++        mSessionOut = null;
++        if (socket != null) closeQuietly(socket);
++    }
++
++    private static void closeQuietly(LocalSocket socket) {
++        try {
++            socket.close();
++        } catch (IOException ignored) {
++        }
++    }
++
++    private void showOngoingNotification(boolean connected) {
++        NotificationManager manager =
++                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
++        if (manager == null) return;
++        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
++            manager.createNotificationChannel(
++                    new NotificationChannel(
++                            CHANNEL_ID,
++                            getString(R.string.lumo_embed_notification_channel),
++                            NotificationManager.IMPORTANCE_LOW));
++        }
++        String allowed = LumoEmbed.allowedPackage(this);
++        Intent stopIntent = new Intent(this, LumoEmbedService.class).setAction(ACTION_STOP);
++        PendingIntent stopPendingIntent =
++                PendingIntent.getService(
++                        this,
++                        0,
++                        stopIntent,
++                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
++        Notification notification =
++                new Notification.Builder(this, CHANNEL_ID)
++                        .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
++                        .setContentTitle(getString(R.string.lumo_embed_notification_title))
++                        .setContentText(
++                                getString(
++                                                connected
++                                                        ? R.string
++                                                                .lumo_embed_notification_connected
++                                                        : R.string
++                                                                .lumo_embed_notification_waiting)
++                                        + (allowed != null ? " " + allowed : ""))
++                        .setOngoing(true)
++                        .addAction(
++                                new Notification.Action.Builder(
++                                                null,
++                                                getString(R.string.lumo_embed_notification_stop),
++                                                stopPendingIntent)
++                                        .build())
++                        .build();
++        // A plain (non-foreground) service notification: capture
++        // promotes the service to foreground with the mediaProjection
++        // type in patch 0060, after the system consent dialog.
++        manager.notify(NOTIFICATION_ID, notification);
++    }
++
++    static String channelId() {
++        return CHANNEL_ID;
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java b/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
+index 56202f0..e6dc894 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
+@@ -39,6 +39,7 @@ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.enterprise.util.ManagedBrowserUtils;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthSettingSwitchPreference;
++import org.chromium.chrome.browser.lumo.LumoEmbed;
+ import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+@@ -109,6 +110,7 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
+     @VisibleForTesting static final String PREF_THIRD_PARTY_COOKIES = "third_party_cookies";
+     private static final String PREF_CLOSE_TABS_ON_EXIT = "close_tabs_on_exit";
+     private static final String PREF_LUMO_STARTUP_LOCK = "lumo_startup_lock";
++    private static final String PREF_LUMO_EMBED = "lumo_embed";
+     private static final String PREF_LUMO_LAUNCH_NOTIFY = "lumo_launch_notify";
+     private static final String PREF_ADVANCED_PROTECTION_INFO = "advanced_protection_info";
+     private static final int SECURE_CONNECTIONS_MESSAGE_ID =
+@@ -201,6 +203,21 @@ public class PrivacySettings extends ChromeBaseSettingsFragment
+                     return true;
+                 });
+ 
++        // Lumo (Embed link, desktop patches 0059-0061 port): off by
++        // default; the row opens the opt-in dialog where the user names
++        // the one allowed source app and sees the on-device token.
++        Preference lumoEmbedPreference = findPreference(PREF_LUMO_EMBED);
++        lumoEmbedPreference.setSummary(LumoEmbed.settingsSummaryRes(requireContext()));
++        lumoEmbedPreference.setOnPreferenceClickListener(
++                preference -> {
++                    LumoEmbed.showSettingsDialog(
++                            requireActivity(),
++                            () ->
++                                    preference.setSummary(
++                                            LumoEmbed.settingsSummaryRes(requireContext())));
++                    return true;
++                });
++
+         // Lumo (launch notification, desktop patch 0046 port): off by
+         // default, explicit opt-in, user-configured destination; the
+         // row opens the configuration dialog.
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 258f8a7..d01a44a 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -449,6 +449,93 @@ CHAR_LIMIT guidelines:
+       <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_ERROR" desc="Lumo Android settings string.">
+         Could not store the signing key securely. It was not saved.
+       </message>
++      <message name="IDS_LUMO_EMBED_TITLE" desc="Lumo Android settings string.">
++        Embed link
++      </message>
++      <message name="IDS_LUMO_EMBED_SUMMARY_OFF" desc="Lumo Android settings string.">
++        Off. Link with one allowed app on this device only.
++      </message>
++      <message name="IDS_LUMO_EMBED_SUMMARY_ON" desc="Lumo Android settings string.">
++        On. Only the allowed app on this device can connect.
++      </message>
++      <message name="IDS_LUMO_EMBED_SETTINGS_MESSAGE" desc="Lumo Android settings string.">
++        Off by default. When enabled, only the one app you name below, running on this same device, can connect over a local socket and only with the authentication token shown here. It is never reachable from another device or over a network. Screen capture and input each need their own switch below plus the system consent (MediaProjection dialog / accessibility service), so nothing can be captured or operated silently. While the startup password lock is locked, all commands are rejected.
++      </message>
++      <message name="IDS_LUMO_EMBED_ENABLE" desc="Lumo Android settings string.">
++        Enable Embed link
++      </message>
++      <message name="IDS_LUMO_EMBED_ALLOWED_PACKAGE_LABEL" desc="Lumo Android settings string.">
++        Allowed source app (package name)
++      </message>
++      <message name="IDS_LUMO_EMBED_ALLOWED_PACKAGE_HINT" desc="Lumo Android settings string.">
++        com.example.host
++      </message>
++      <message name="IDS_LUMO_EMBED_SOCKET_LABEL" desc="Lumo Android settings string.">
++        Local socket name:
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_LABEL" desc="Lumo Android settings string.">
++        Authentication token (give this to the host app)
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_NONE" desc="Lumo Android settings string.">
++        Not generated yet. It is generated on this device when you first enable the link.
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_COPY" desc="Lumo Android settings string.">
++        Copy token
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_COPIED" desc="Lumo Android settings string.">
++        Token copied.
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_REGENERATE" desc="Lumo Android settings string.">
++        Regenerate token
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_REGENERATE_CONFIRM" desc="Lumo Android settings string.">
++        Generate a new token? The old token stops working immediately and any connected session is disconnected.
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_REGENERATED" desc="Lumo Android settings string.">
++        Token regenerated. Give the new token to the host app.
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_GENERATED" desc="Lumo Android settings string.">
++        Token generated on this device. Check it above, then save again to enable.
++      </message>
++      <message name="IDS_LUMO_EMBED_TOKEN_ERROR" desc="Lumo Android settings string.">
++        Could not store the token securely. It was not saved.
++      </message>
++      <message name="IDS_LUMO_EMBED_PACKAGE_INVALID" desc="Lumo Android settings string.">
++        Enter a valid package name, for example com.example.host.
++      </message>
++      <message name="IDS_LUMO_EMBED_PACKAGE_NOT_INSTALLED" desc="Lumo Android settings string.">
++        That app is not installed on this device, so it cannot be allowed.
++      </message>
++      <message name="IDS_LUMO_EMBED_STATUS_CONNECTED" desc="Lumo Android settings string.">
++        Status: host app connected.
++      </message>
++      <message name="IDS_LUMO_EMBED_STATUS_WAITING" desc="Lumo Android settings string.">
++        Status: waiting for the allowed app to connect.
++      </message>
++      <message name="IDS_LUMO_EMBED_STATUS_STOPPED" desc="Lumo Android settings string.">
++        Status: stopped.
++      </message>
++      <message name="IDS_LUMO_EMBED_SAVE" desc="Lumo Android settings string.">
++        Save
++      </message>
++      <message name="IDS_LUMO_EMBED_CANCEL" desc="Lumo Android settings string.">
++        Cancel
++      </message>
++      <message name="IDS_LUMO_EMBED_NOTIFICATION_CHANNEL" desc="Lumo Android settings string.">
++        Embed link status
++      </message>
++      <message name="IDS_LUMO_EMBED_NOTIFICATION_TITLE" desc="Lumo Android settings string.">
++        Embed link is on
++      </message>
++      <message name="IDS_LUMO_EMBED_NOTIFICATION_WAITING" desc="Lumo Android settings string.">
++        Waiting for the allowed app:
++      </message>
++      <message name="IDS_LUMO_EMBED_NOTIFICATION_CONNECTED" desc="Lumo Android settings string.">
++        Connected:
++      </message>
++      <message name="IDS_LUMO_EMBED_NOTIFICATION_STOP" desc="Lumo Android settings string.">
++        Stop and turn off
++      </message>
+       <message name="IDS_LUMO_STARTUP_LOCK_TITLE" desc="Lumo Android settings string.">
+         Startup password lock
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+index 7ea85f7..ce09c37 100644
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -2288,4 +2288,33 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="4997723486391307118">認証情報を含まない正しい HTTPS URL を入力してください。</translation>
+ <translation id="1907136528171148695">署名キーは偶数桁の16進数にしてください。</translation>
+ <translation id="6024704550264206947">署名キーを安全に保存できませんでした。保存されていません。</translation>
++<translation id="8974574626606006696">Embed連携</translation>
++<translation id="3636941808607142287">オフ。同一端末内の、許可した1つのアプリとだけ連携できます。</translation>
++<translation id="8625980648658015028">オン。この端末内の許可したアプリだけが接続できます。</translation>
++<translation id="8002501384371880178">既定ではオフです。有効にすると、下で指定したこの端末内の1つのアプリだけが、ローカルソケット経由で、ここに表示される認証トークンを使って接続できます。別の端末やネットワークからは接続できません。画面キャプチャと入力操作は、それぞれ下のスイッチに加えてシステムの同意（MediaProjectionのダイアログ／アクセシビリティサービス）が必要なので、無断で撮影・操作されることはありません。起動時パスワードロック中は、すべてのコマンドを拒否します。</translation>
++<translation id="3001385587970814010">Embed連携を有効にする</translation>
++<translation id="2860893196371201332">接続を許可するアプリ（パッケージ名）</translation>
++<translation id="9397703509845887185">com.example.host</translation>
++<translation id="4219896747369757453">ローカルソケット名:</translation>
++<translation id="13144507680163147339">認証トークン（接続元アプリに渡してください）</translation>
++<translation id="2269190130096204176">まだ生成されていません。有効化するときにこの端末で生成されます。</translation>
++<translation id="5885631909150054232">トークンをコピー</translation>
++<translation id="9380970403641380753">トークンをコピーしました。</translation>
++<translation id="6344628482703793784">トークンを再生成</translation>
++<translation id="14067047802557630019">新しいトークンを生成しますか？ 古いトークンはすぐに使えなくなり、接続中のセッションは切断されます。</translation>
++<translation id="17839012344397860881">トークンを再生成しました。新しいトークンを接続元アプリに渡してください。</translation>
++<translation id="4525157134781303163">トークンをこの端末で生成しました。上で確認してから、もう一度保存すると有効になります。</translation>
++<translation id="15665314738847641564">トークンを安全に保存できませんでした。保存されていません。</translation>
++<translation id="4843691998304711891">正しいパッケージ名を入力してください（例: com.example.host）。</translation>
++<translation id="8421818770423493603">そのアプリはこの端末にインストールされていないため、許可できません。</translation>
++<translation id="14476745543726684677">状態: 接続元アプリが接続中です。</translation>
++<translation id="11465652593118804297">状態: 許可したアプリの接続を待っています。</translation>
++<translation id="6632989599263081237">状態: 停止中です。</translation>
++<translation id="14541152113875896762">保存</translation>
++<translation id="16881611744423211956">キャンセル</translation>
++<translation id="2758117004483949196">Embed連携</translation>
++<translation id="5116820024067028215">Embed連携が有効です</translation>
++<translation id="17898494992039263792">許可したアプリの接続待ち:</translation>
++<translation id="5702987232842159181">接続中:</translation>
++<translation id="9058106830386429967">停止してオフにする</translation>
+ </translationbundle>
+\ No newline at end of file
