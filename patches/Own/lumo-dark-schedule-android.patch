@@ -1,0 +1,477 @@
+subject: Add Lumo dark mode schedule (desktop patch 0015)
+
+Settings > Appearance > Theme gains a schedule switch (off by default),
+start/end hour pickers (19:00-07:00 by default) and an opt-in switch to
+also turn the pure black theme on at night. The schedule is applied when
+an activity attaches and re-checked every minute while one is started.
+Picking a theme by hand stands the schedule down, like on desktop; it
+only runs again after being turned back on or having its hours changed.
+Apply after pure-black-theme.patch.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+index fcd9bb6..b552e17 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -17,6 +17,8 @@ import android.os.Build;
+ import android.os.Build.VERSION;
+ import android.os.Build.VERSION_CODES;
+ import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
+ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -56,6 +58,7 @@ import org.chromium.chrome.browser.flags.ChromeFeatures;
+ import org.chromium.chrome.browser.flags.ChromeSwitches;
+ import org.chromium.chrome.browser.language.GlobalAppLocaleController;
+ import org.chromium.chrome.browser.night_mode.GlobalNightModeStateProviderHolder;
++import org.chromium.chrome.browser.night_mode.LumoDarkModeSchedule;
+ import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
+ import org.chromium.chrome.browser.night_mode.NightModeUtils;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+@@ -150,6 +153,21 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+     private NtpThemeStateProvider.@Nullable Observer mNtpThemeStateObserver;
+     private boolean mInMultiWindowMode;
+ 
++    // Lumo dark mode schedule: re-checks the time of day once a minute while
++    // this activity is started. The runnable is only posted when the schedule
++    // is enabled and has not stood down.
++    private final Handler mLumoDarkModeScheduleHandler = new Handler(Looper.getMainLooper());
++    private final Runnable mLumoDarkModeScheduleRunnable =
++            new Runnable() {
++                @Override
++                public void run() {
++                    LumoDarkModeSchedule.applyIfEnabled();
++                    if (LumoDarkModeSchedule.isEnabled() && !LumoDarkModeSchedule.isStoodDown()) {
++                        mLumoDarkModeScheduleHandler.postDelayed(this, 60 * 1000);
++                    }
++                }
++            };
++
+     private static boolean sIsTabletDeterminationMismatchRecord;
+ 
+     @Override
+@@ -158,6 +176,10 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+ 
+         ChromeSharedPreferences.warmUp();
+ 
++        // Lumo dark mode schedule: write the time-of-day theme before the
++        // night mode provider is created, so the first frame already uses it.
++        LumoDarkModeSchedule.applyIfEnabled();
++
+         // Make sure the "chrome" split is loaded before checking if ClassLoaders are equal.
+         SplitChromeApplication.finishPreload(CHROME_SPLIT_NAME);
+         ClassLoader chromeModuleClassLoader = ChromeBaseAppCompatActivity.class.getClassLoader();
+@@ -273,6 +295,11 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+     protected void onStart() {
+         super.onStart();
+ 
++        if (LumoDarkModeSchedule.isEnabled() && !LumoDarkModeSchedule.isStoodDown()) {
++            mLumoDarkModeScheduleHandler.removeCallbacks(mLumoDarkModeScheduleRunnable);
++            mLumoDarkModeScheduleHandler.postDelayed(mLumoDarkModeScheduleRunnable, 60 * 1000);
++        }
++
+         if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
+             if (mNtpThemeStateObserver == null) {
+                 mNtpThemeStateObserver = this::recreate;
+@@ -283,6 +310,7 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+ 
+     @Override
+     protected void onStop() {
++        mLumoDarkModeScheduleHandler.removeCallbacks(mLumoDarkModeScheduleRunnable);
+         super.onStop();
+ 
+         if (mNtpThemeStateObserver != null) {
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 4fd2814..8066028 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -423,6 +423,22 @@ public final class ChromePreferenceKeys {
+     public static final String FEED_PREVIOUS_WIDESCREEN_STATE =
+             "Chrome.Feed.PreviousWidescreenState";
+ 
++
++    // Lumo dark mode schedule (desktop patch 0015). Off by default; see
++    // LumoDarkModeSchedule for the stand-down bookkeeping keys.
++    public static final String LUMO_DARK_MODE_SCHEDULE_ENABLED =
++            "Chrome.Theme.LumoDarkModeSchedule.Enabled";
++    public static final String LUMO_DARK_MODE_SCHEDULE_START_HOUR =
++            "Chrome.Theme.LumoDarkModeSchedule.StartHour";
++    public static final String LUMO_DARK_MODE_SCHEDULE_END_HOUR =
++            "Chrome.Theme.LumoDarkModeSchedule.EndHour";
++    public static final String LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED =
++            "Chrome.Theme.LumoDarkModeSchedule.LastApplied";
++    public static final String LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE =
++            "Chrome.Theme.LumoDarkModeSchedule.UserOverride";
++    public static final String LUMO_DARK_MODE_SCHEDULE_PURE_BLACK =
++            "Chrome.Theme.LumoDarkModeSchedule.PureBlack";
++
+     public static final String PURE_BLACK = "Chrome.Theme.PureBlack";
+ 
+     public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
+@@ -1220,6 +1236,12 @@ public final class ChromePreferenceKeys {
+                 LUMO_NTP_MEMO,
+                 LUMO_NTP_TODOS,
+                 LUMO_NTP_BACKGROUND_IMAGE,
++                LUMO_DARK_MODE_SCHEDULE_ENABLED,
++                LUMO_DARK_MODE_SCHEDULE_START_HOUR,
++                LUMO_DARK_MODE_SCHEDULE_END_HOUR,
++                LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED,
++                LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE,
++                LUMO_DARK_MODE_SCHEDULE_PURE_BLACK,
+                 PURE_BLACK,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
+diff --git a/chrome/browser/ui/android/night_mode/BUILD.gn b/chrome/browser/ui/android/night_mode/BUILD.gn
+index ee03db5..37e5f60 100644
+--- a/chrome/browser/ui/android/night_mode/BUILD.gn
++++ b/chrome/browser/ui/android/night_mode/BUILD.gn
+@@ -12,6 +12,7 @@ android_library("java") {
+     "java/src/org/chromium/chrome/browser/night_mode/AutoDarkFeedbackSource.java",
+     "java/src/org/chromium/chrome/browser/night_mode/GlobalNightModeStateController.java",
+     "java/src/org/chromium/chrome/browser/night_mode/GlobalNightModeStateProviderHolder.java",
++    "java/src/org/chromium/chrome/browser/night_mode/LumoDarkModeSchedule.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeMetrics.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeStateProvider.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeUtils.java",
+diff --git a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+index aaa8d2e..ebb688f 100644
+--- a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+@@ -8,6 +8,20 @@ found in the LICENSE file.
+ <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+     <org.chromium.chrome.browser.night_mode.settings.RadioButtonGroupThemePreference
+         android:key="ui_theme_pref" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_dark_mode_schedule"
++        android:title="@string/lumo_dark_mode_schedule_title"
++        android:summary="@string/lumo_dark_mode_schedule_summary" />
++    <androidx.preference.ListPreference
++        android:key="lumo_dark_mode_schedule_start"
++        android:title="@string/lumo_dark_mode_schedule_start_title" />
++    <androidx.preference.ListPreference
++        android:key="lumo_dark_mode_schedule_end"
++        android:title="@string/lumo_dark_mode_schedule_end_title" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_dark_mode_schedule_pure_black"
++        android:title="@string/lumo_dark_mode_schedule_pure_black_title"
++        android:summary="@string/lumo_dark_mode_schedule_pure_black_summary" />
+     <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+         android:key="pure_black"
+         android:title="@string/pure_black_title"
+diff --git a/step1/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/LumoDarkModeSchedule.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/LumoDarkModeSchedule.java
+new file mode 100644
+index 0000000..ccbf566
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/LumoDarkModeSchedule.java
+@@ -0,0 +1,130 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.night_mode;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++
++import java.util.Calendar;
++
++/**
++ * Lumo dark mode schedule (desktop patch 0015, Android form).
++ *
++ * <p>When enabled in Settings &gt; Appearance &gt; Theme, the theme setting is switched to dark
++ * inside the configured night window (19:00-07:00 by default, start/end hour configurable) and
++ * to light outside it. The schedule is off by default. It is applied once when an activity
++ * attaches its base context and then re-checked every minute while an activity is started (see
++ * ChromeBaseAppCompatActivity), so a running browser follows the clock without a restart.
++ *
++ * <p>Stand-down: the schedule remembers the last theme it wrote itself. If the current theme
++ * no longer matches that value, the user changed the theme by hand, so the schedule sets a
++ * stand-down flag and never touches the theme again until the user turns the schedule off and
++ * back on (or changes its hours) in settings. Picking a theme by hand in the theme settings
++ * also stands the schedule down immediately. This mirrors the desktop behaviour.
++ *
++ * <p>Pure black combination: when the separate opt-in switch is on, entering the night window
++ * also turns the pure black theme on. Leaving the window does not turn pure black back off,
++ * because that setting only affects dark mode anyway.
++ */
++@NullMarked
++public final class LumoDarkModeSchedule {
++    public static final int DEFAULT_START_HOUR = 19;
++    public static final int DEFAULT_END_HOUR = 7;
++
++    private LumoDarkModeSchedule() {}
++
++    public static boolean isEnabled() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_ENABLED, false);
++    }
++
++    /** Whether the schedule has stood down because the user picked a theme by hand. */
++    public static boolean isStoodDown() {
++        return ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE, false);
++    }
++
++    public static int getStartHour() {
++        return clampHour(
++                ChromeSharedPreferences.getInstance()
++                        .readInt(
++                                ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_START_HOUR,
++                                DEFAULT_START_HOUR));
++    }
++
++    public static int getEndHour() {
++        return clampHour(
++                ChromeSharedPreferences.getInstance()
++                        .readInt(
++                                ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_END_HOUR,
++                                DEFAULT_END_HOUR));
++    }
++
++    private static int clampHour(int hour) {
++        return Math.max(0, Math.min(23, hour));
++    }
++
++    /**
++     * Whether {@code hour} (0-23, local time) is inside the night window. A window whose start
++     * and end are the same hour means dark all day.
++     */
++    static boolean isNightHour(int hour, int startHour, int endHour) {
++        if (startHour == endHour) return true;
++        if (startHour < endHour) return hour >= startHour && hour < endHour;
++        return hour >= startHour || hour < endHour;
++    }
++
++    /** Clears the stand-down flag so the schedule owns the theme again. */
++    public static void rearm() {
++        ChromeSharedPreferences.getInstance()
++                .writeBoolean(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE, false);
++        ChromeSharedPreferences.getInstance()
++                .writeInt(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED, -1);
++    }
++
++    /** Called when the user picks a theme by hand in settings. */
++    public static void noteManualThemeChange() {
++        if (!isEnabled()) return;
++        ChromeSharedPreferences.getInstance()
++                .writeBoolean(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE, true);
++    }
++
++    /**
++     * Applies the schedule for the current local time.
++     *
++     * @return True if the theme setting was changed.
++     */
++    public static boolean applyIfEnabled() {
++        if (!isEnabled() || isStoodDown()) return false;
++
++        int current = NightModeUtils.getThemeSetting();
++        int lastApplied =
++                ChromeSharedPreferences.getInstance()
++                        .readInt(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED, -1);
++        if (lastApplied >= 0 && current != lastApplied) {
++            // The theme was changed by hand since the schedule last wrote it.
++            // Stand down for good, like the desktop schedule does.
++            noteManualThemeChange();
++            return false;
++        }
++
++        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
++        boolean night = isNightHour(hour, getStartHour(), getEndHour());
++        int target = night ? ThemeType.DARK : ThemeType.LIGHT;
++
++        if (night
++                && ChromeSharedPreferences.getInstance()
++                        .readBoolean(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_PURE_BLACK, false)) {
++            ChromeSharedPreferences.getInstance().writeBoolean(ChromePreferenceKeys.PURE_BLACK, true);
++        }
++
++        ChromeSharedPreferences.getInstance()
++                .writeInt(ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED, target);
++        if (current == target) return false;
++        NightModeUtils.setThemeSetting(target);
++        return true;
++    }
++}
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+index 6aab584..ba9a28b 100644
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+@@ -8,6 +8,8 @@ import android.app.Activity;
+ import android.content.Context;
+ import android.os.Bundle;
+ 
++import androidx.preference.ListPreference;
++
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+@@ -15,6 +17,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
++import org.chromium.chrome.browser.night_mode.LumoDarkModeSchedule;
+ import org.chromium.chrome.browser.night_mode.NightModeUtils;
+ import org.chromium.chrome.browser.night_mode.R;
+ import org.chromium.chrome.browser.night_mode.ThemeType;
+@@ -66,6 +69,107 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                         .setDuration(RESTART_SNACKBAR_DURATION_MS));
+     }
+ 
++    private void setUpDarkModeSchedulePreferences() {
++        ChromeSwitchPreference schedule =
++                (ChromeSwitchPreference) findPreference("lumo_dark_mode_schedule");
++        ListPreference startHour =
++                (ListPreference) findPreference("lumo_dark_mode_schedule_start");
++        ListPreference endHour = (ListPreference) findPreference("lumo_dark_mode_schedule_end");
++        ChromeSwitchPreference pureBlackCombo =
++                (ChromeSwitchPreference) findPreference("lumo_dark_mode_schedule_pure_black");
++        if (schedule == null) return;
++
++        schedule.setChecked(LumoDarkModeSchedule.isEnabled());
++        if (LumoDarkModeSchedule.isEnabled() && LumoDarkModeSchedule.isStoodDown()) {
++            schedule.setSummary(R.string.lumo_dark_mode_schedule_stood_down_summary);
++        }
++        schedule.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    boolean enabled = (boolean) newValue;
++                    ChromeSharedPreferences.getInstance()
++                            .writeBoolean(
++                                    ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_ENABLED, enabled);
++                    if (enabled) {
++                        // Turning it (back) on re-arms a stood-down schedule.
++                        LumoDarkModeSchedule.rearm();
++                        schedule.setSummary(R.string.lumo_dark_mode_schedule_summary);
++                        if (LumoDarkModeSchedule.applyIfEnabled()) {
++                            showRestartSnackbar();
++                        }
++                    }
++                    updateDarkModeScheduleDependents(startHour, endHour, pureBlackCombo, enabled);
++                    return true;
++                });
++
++        setUpHourPreference(
++                startHour,
++                ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_START_HOUR,
++                LumoDarkModeSchedule.getStartHour());
++        setUpHourPreference(
++                endHour,
++                ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_END_HOUR,
++                LumoDarkModeSchedule.getEndHour());
++
++        if (pureBlackCombo != null) {
++            pureBlackCombo.setChecked(
++                    ChromeSharedPreferences.getInstance()
++                            .readBoolean(
++                                    ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_PURE_BLACK,
++                                    false));
++            pureBlackCombo.setOnPreferenceChangeListener(
++                    (preference, newValue) -> {
++                        ChromeSharedPreferences.getInstance()
++                                .writeBoolean(
++                                        ChromePreferenceKeys.LUMO_DARK_MODE_SCHEDULE_PURE_BLACK,
++                                        (boolean) newValue);
++                        if ((boolean) newValue && LumoDarkModeSchedule.applyIfEnabled()) {
++                            showRestartSnackbar();
++                        }
++                        return true;
++                    });
++        }
++        updateDarkModeScheduleDependents(
++                startHour, endHour, pureBlackCombo, LumoDarkModeSchedule.isEnabled());
++    }
++
++    private void updateDarkModeScheduleDependents(
++            @Nullable ListPreference startHour,
++            @Nullable ListPreference endHour,
++            @Nullable ChromeSwitchPreference pureBlackCombo,
++            boolean enabled) {
++        if (startHour != null) startHour.setEnabled(enabled);
++        if (endHour != null) endHour.setEnabled(enabled);
++        if (pureBlackCombo != null) pureBlackCombo.setEnabled(enabled);
++    }
++
++    private void setUpHourPreference(
++            @Nullable ListPreference preference, String prefKey, int currentHour) {
++        if (preference == null) return;
++        CharSequence[] entries = new CharSequence[24];
++        CharSequence[] values = new CharSequence[24];
++        for (int hour = 0; hour < 24; hour++) {
++            entries[hour] = getString(R.string.lumo_dark_mode_schedule_hour, hour);
++            values[hour] = String.valueOf(hour);
++        }
++        preference.setEntries(entries);
++        preference.setEntryValues(values);
++        preference.setValue(String.valueOf(currentHour));
++        preference.setSummary(entries[currentHour]);
++        preference.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    int hour = Integer.parseInt((String) newValue);
++                    ChromeSharedPreferences.getInstance().writeInt(prefKey, hour);
++                    preference.setSummary(entries[hour]);
++                    // Changing the hours is a clear sign the schedule should
++                    // run, so re-arm it even if it had stood down.
++                    LumoDarkModeSchedule.rearm();
++                    if (LumoDarkModeSchedule.applyIfEnabled()) {
++                        showRestartSnackbar();
++                    }
++                    return true;
++                });
++    }
++
+     @Override
+     public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
+         SettingsUtils.addPreferencesFromResource(this, R.xml.theme_preferences);
+@@ -90,10 +194,15 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                                     getProfile(), mWebContentsDarkModeEnabled);
+                         }
+                     }
++                    // Lumo dark mode schedule: a manual pick stands the
++                    // schedule down so it never overrides the user.
++                    LumoDarkModeSchedule.noteManualThemeChange();
+                     NightModeUtils.setThemeSetting((int) newValue);
+                     return true;
+                 });
+ 
++        setUpDarkModeSchedulePreferences();
++
+         ChromeSwitchPreference pureBlack =
+                 (ChromeSwitchPreference) findPreference("pure_black");
+         if (pureBlack != null) {
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 4a34df4..802fafe 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -1256,6 +1256,30 @@ For more settings that use data to improve your Chrome experience, go to <ph nam
+       </if>
+ 
+       <!-- Themes settings -->
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_TITLE" desc="Title of the switch in Appearance - Theme that switches between light and dark theme by time of day.">
++        時刻でダークテーマに切り替える
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_SUMMARY" desc="Summary under the dark mode schedule switch explaining the night window and the stand-down behaviour.">
++        夜の時間帯はダークテーマ、それ以外はライトテーマに自動で切り替えます。テーマを手動で変えると、この自動切り替えは止まります。端末のダークテーマのスケジュールより、こちらの設定が優先されます。
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_STOOD_DOWN_SUMMARY" desc="Summary shown instead of the normal one after the user changed the theme by hand and the schedule stood down.">
++        テーマを手動で変更したため、自動切り替えは止まっています。もう一度使うには、このスイッチを入れ直してください。
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_START_TITLE" desc="Title of the list preference choosing the hour the dark theme starts.">
++        ダークテーマの開始時刻
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_END_TITLE" desc="Title of the list preference choosing the hour the dark theme ends.">
++        ダークテーマの終了時刻
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_HOUR" desc="One hour of the day in the dark mode schedule start/end lists, for example 19時.">
++        <ph name="HOUR">%1$d<ex>19</ex></ph>時
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_PURE_BLACK_TITLE" desc="Title of the switch that also turns the pure black theme on when the schedule enters the night window.">
++        夜は純黒テーマにする
++      </message>
++      <message name="IDS_LUMO_DARK_MODE_SCHEDULE_PURE_BLACK_SUMMARY" desc="Summary under the pure black combination switch.">
++        時刻でダークテーマに切り替わるとき、純黒テーマも一緒にオンにします。
++      </message>
+       <message name="IDS_RESTART_TO_APPLY" desc="Text of the bar shown after changing an appearance setting that only takes effect once the browser has been restarted.">
+         Restart to apply this change
+       </message>
