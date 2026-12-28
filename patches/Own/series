@@ -28,3 +28,4 @@ fix-webstore-install-dialog-crash.patch
 preinstall-ublock-origin-dev.patch
 restore-password-manager-ui.patch
 fix-extensions-bridge-nullaway.patch
+fix-task-manager-narrow-layout.patch
