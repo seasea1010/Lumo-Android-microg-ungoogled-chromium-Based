@@ -1,0 +1,68 @@
+subject: Thorium2024 Android: Global Privacy Control on by default (159 form)
+
+Thorium's GPC.patch adds a whole enable_gpc pref + renderer
+plumbing + Android settings UI on top of components/privacy_sandbox.
+In Chromium 159 that component is gone and upstream instead ships
+components/universal_optout (the Sec-GPC signal, with the Android
+privacy-settings entry already present as universal_opt_out), gated
+by universal_optout.enabled (registered default false) and a
+geo-eligibility check. The existing
+Own/lumo-tracking-protection-strict-defaults patch still references
+the removed privacy_sandbox_prefs.h / prefs::kEnableGPC /
+kPrivacySandboxM1* prefs, which do not exist in 159.
+
+This patch is the 159 form of the same intent, and must be applied
+after lumo-tracking-protection-strict-defaults in the Own series:
+- universal_optout.enabled registered default true, so the GPC
+  signal is on for fresh profiles and visible/editable in the
+  existing Android privacy settings entry.
+- profile_impl.cc: drop the removed privacy_sandbox include and
+  the kEnableGPC / kPrivacySandboxM1* writes from the tracking
+  patch; write universal_optout.enabled=true once while it is at
+  its registered default instead (covers existing profiles whose
+  pref was already created with the old false default; a user
+  choice in settings is never overwritten).
+Note: upstream still applies its geo-eligibility gate before
+sending Sec-GPC; this patch does not bypass eligibility. If the
+signal must be sent regardless of region, that is a separate
+decision (features::kForceEligible param / eligibility bypass).
+---
+diff --git a/components/universal_optout/prefs.cc b/components/universal_optout/prefs.cc
+--- a/components/universal_optout/prefs.cc
++++ b/components/universal_optout/prefs.cc
+@@ -11,7 +11,7 @@ namespace universal_optout::prefs {
+ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterDictionaryPref(prefs::kUniversalOptOutEligibilityHistory);
+   registry->RegisterBooleanPref(prefs::kUniversalOptOutEligible, false);
+-  registry->RegisterBooleanPref(prefs::kUniversalOptOutEnabled, false);
++  registry->RegisterBooleanPref(prefs::kUniversalOptOutEnabled, true);
+ }
+ 
+ }  // namespace universal_optout::prefs
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -149,6 +149,6 @@
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+-#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
++#include "components/universal_optout/prefs.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/profile_metrics/browser_profile_type.h"
+@@ -754,11 +754,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+     }
+   };
+   lumo_set_bool_if_default(prefs::kEnableDoNotTrack, true);
+-  lumo_set_bool_if_default(prefs::kEnableGPC, true);
+-  lumo_set_bool_if_default(prefs::kPrivacySandboxM1TopicsEnabled, false);
+-  lumo_set_bool_if_default(prefs::kPrivacySandboxM1FledgeEnabled, false);
+-  lumo_set_bool_if_default(prefs::kPrivacySandboxM1AdMeasurementEnabled,
+-                           false);
++  // Global Privacy Control: 159 form is universal_optout (the
++  // privacy_sandbox prefs referenced here before no longer exist).
++  lumo_set_bool_if_default(
++      universal_optout::prefs::kUniversalOptOutEnabled, true);
+ 
+   // Do not override the existing pref in case a profile directory is copied, or
+   // if the file system does not support creation time and the property (i.e.
