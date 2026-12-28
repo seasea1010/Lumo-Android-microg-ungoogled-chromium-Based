@@ -64,11 +64,20 @@ fetchKeys failures (connection, handshake, timeout; an empty key list
 is not an error) are recorded and surfaced once from the sync
 settings screen via LumoErrorReporter.showPendingIfAny.
 ---
+
+Failure-visibility fixes (2026-12-29 MicroG audit): opt-in,
+recoverability-degraded and add-recovery-method rejections now carry a
+classified UNSUPPORTED failure so the settings UI explains instead of
+silently doing nothing; the same applies to a detached fragment, a
+SendIntentException and unclassified rejections in SyncSettingsUtils.
+LumoErrorReporter.showPendingIfAny only consumes a pending background
+error once the dialog is actually shown.
+---
 diff --git a/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java b/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java
-index d058cef..8bf3b2a 100644
+index 57f37e3..b0e07c4 100644
 --- a/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java
 +++ b/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/SyncSettingsUtils.java
-@@ -31,7 +31,9 @@ import org.chromium.components.signin.base.CoreAccountInfo;
+@@ -31,8 +31,10 @@ import org.chromium.components.signin.base.CoreAccountInfo;
  import org.chromium.components.sync.BookmarksLimitExceededHelpClickedSource;
  import org.chromium.components.sync.SyncService;
  import org.chromium.components.sync.UserActionableError;
@@ -78,24 +87,69 @@ index d058cef..8bf3b2a 100644
 +import org.chromium.components.trusted_vault.TrustedVaultFailureException;
  import org.chromium.components.trusted_vault.TrustedVaultUserActionTriggerForUMA;
  import org.chromium.google_apis.gaia.GoogleServiceAuthError;
-@@ -209,6 +211,16 @@ public class SyncSettingsUtils {
+ import org.chromium.google_apis.gaia.GoogleServiceAuthErrorState;
+@@ -176,12 +178,26 @@ public class SyncSettingsUtils {
+      */
+     private static void openTrustedVaultDialogForPendingIntent(
+             Fragment fragment, int requestCode, Promise<PendingIntent> pendingIntentPromise) {
++        // Captured up front: by the time the promise settles the fragment may be
++        // detached, and failures must still be explainable on screen instead of
++        // silently doing nothing.
++        final Context context = fragment.getContext();
+         pendingIntentPromise.then(
+                 (pendingIntent) -> {
+                     try {
+                         // startIntentSenderForResult() will fail if the fragment is
+                         // already gone, see crbug.com/40864058.
+                         if (!fragment.isAdded()) {
++                            Log.w(
++                                    TAG,
++                                    "Trusted vault dialog not opened for code ",
++                                    requestCode,
++                                    ": fragment no longer added");
++                            LumoErrorReporter.showError(
++                                    context,
++                                    LumoErrorReporter.Kind.UNKNOWN,
++                                    "画面が閉じられたため、本人確認画面を開けませんでした。"
++                                            + "もう一度試してください。");
+                             return;
+                         }
+ 
+@@ -200,6 +216,10 @@ public class SyncSettingsUtils {
+                                 requestCode,
+                                 ": ",
+                                 exception);
++                        LumoErrorReporter.showError(
++                                context,
++                                LumoErrorReporter.Kind.SERVICE_ERROR,
++                                "本人確認画面を開けませんでした。もう一度試してください。");
+                     }
+                 },
+                 (exception) -> {
+@@ -209,6 +229,22 @@ public class SyncSettingsUtils {
                              requestCode,
                              ": ",
                              assumeNonNull(exception));
 +                    // Lumo: with the microG trusted vault backend, a rejection here used to
 +                    // be completely silent on screen (the "verify identity" button appeared
 +                    // to do nothing). Surface an explanation dialog for backend failures
-+                    // that carry a user-presentable classification.
++                    // that carry a user-presentable classification, and a generic one for
++                    // anything else.
 +                    if (exception instanceof TrustedVaultFailureException) {
 +                        TrustedVaultFailureException failure =
 +                                (TrustedVaultFailureException) exception;
 +                        LumoErrorReporter.showError(
-+                                fragment.getContext(), failure.getKind(), failure.getDetail());
++                                context, failure.getKind(), failure.getDetail());
++                    } else {
++                        LumoErrorReporter.showError(
++                                context,
++                                LumoErrorReporter.Kind.UNKNOWN,
++                                "本人確認画面を開けませんでした。もう一度試してください。");
 +                    }
                  });
      }
  
-@@ -223,6 +235,10 @@ public class SyncSettingsUtils {
+@@ -223,6 +259,10 @@ public class SyncSettingsUtils {
       */
      public static void openTrustedVaultKeyRetrievalDialog(
              Fragment fragment, CoreAccountInfo accountInfo, int requestCode) {
@@ -1726,10 +1780,10 @@ index 0000000..b313af6
 +}
 diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/LumoErrorReporter.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/LumoErrorReporter.java
 new file mode 100644
-index 0000000..160066f
+index 0000000..a515364
 --- /dev/null
 +++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/LumoErrorReporter.java
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,217 @@
 +// Copyright 2025 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1787,6 +1841,8 @@ index 0000000..160066f
 +        NO_KEYS_YET,
 +        /** The service answered with an error status. */
 +        SERVICE_ERROR,
++        /** The operation is not supported by the microG backend at all. */
++        UNSUPPORTED,
 +        /** Anything else. */
 +        UNKNOWN
 +    }
@@ -1825,9 +1881,15 @@ index 0000000..160066f
 +        }
 +        if (context == null || sPendingKinds.isEmpty()) return false;
 +        Kind kind = sPendingKinds.iterator().next();
-+        sPendingKinds.remove(kind);
-+        sShownBackgroundKinds.add(kind);
-+        return showDialog(context, kind, null, /* background= */ true);
++        // Only consume the pending error once it is actually on screen: if showing
++        // fails (no usable activity, a dialog already up), it stays pending for the
++        // next screen instead of vanishing unseen.
++        boolean shown = showDialog(context, kind, null, /* background= */ true);
++        if (shown) {
++            sPendingKinds.remove(kind);
++            sShownBackgroundKinds.add(kind);
++        }
++        return shown;
 +    }
 +
 +    /**
@@ -1889,9 +1951,9 @@ index 0000000..160066f
 +
 +    private static String titleFor(Kind kind, boolean background) {
 +        if (background) return "パスワード同期の鍵を取得できませんでした";
-+        return kind == Kind.NO_KEYS_YET
-+                ? "同期用の鍵がまだ登録されていません"
-+                : "本人確認を開始できませんでした";
++        if (kind == Kind.NO_KEYS_YET) return "同期用の鍵がまだ登録されていません";
++        if (kind == Kind.UNSUPPORTED) return "この操作には対応していません";
++        return "本人確認を開始できませんでした";
 +    }
 +
 +    private static String messageFor(Kind kind, boolean background) {
@@ -1915,6 +1977,9 @@ index 0000000..160066f
 +            case NO_KEYS_YET:
 +                return "この端末には、パスワード同期用の鍵がまだ登録されていません。"
 +                        + "MicroG 側で本人確認（鍵の登録）を完了してから、もう一度試してください。";
++            case UNSUPPORTED:
++                return "この操作は MicroG を使う現在の構成では対応していません。"
++                        + "パスワード同期の鍵の取得は、本人確認（鍵の登録）から行ってください。";
 +            case SERVICE_ERROR:
 +                return "MicroG の鍵取得サービスでエラーが発生しました。"
 +                        + "MicroG の状態を確認して、もう一度試してください。";
@@ -1938,10 +2003,10 @@ index 0000000..160066f
 +}
 diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/MicroGTrustedVaultBackend.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/MicroGTrustedVaultBackend.java
 new file mode 100644
-index 0000000..17af87c
+index 0000000..2f2076d
 --- /dev/null
 +++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/MicroGTrustedVaultBackend.java
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,107 @@
 +// Copyright 2025 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1987,7 +2052,10 @@ index 0000000..17af87c
 +        String email = accountInfo != null ? accountInfo.getEmail() : null;
 +        if (email == null || email.isEmpty()) {
 +            Log.w(TAG, "createKeyRetrievalIntent: no account email, rejecting");
-+            return Promise.rejected();
++            return Promise.rejected(
++                    new TrustedVaultFailureException(
++                            LumoErrorReporter.Kind.UNKNOWN,
++                            "アカウント情報が取得できませんでした"));
 +        }
 +        Log.i(TAG, "createKeyRetrievalIntent: delegating to the Folsom key retrieval service");
 +        return FolsomClient.getInstance().createKeyRetrievalIntent(email);
@@ -2015,9 +2083,14 @@ index 0000000..17af87c
 +    @Override
 +    public Promise<Void> addTrustedRecoveryMethod(
 +            CoreAccountInfo accountInfo, byte[] publicKey, int methodTypeHint) {
-+        // Write operations against the security domain stay disabled.
++        // Write operations against the security domain stay disabled. Reject with a
++        // classified failure (not a bare rejection) so the UI can explain instead of
++        // silently doing nothing when the user taps the banner.
 +        Log.i(TAG, "addTrustedRecoveryMethod: disabled in the microG backend, rejecting");
-+        return Promise.rejected();
++        return Promise.rejected(
++                new TrustedVaultFailureException(
++                        LumoErrorReporter.Kind.UNSUPPORTED,
++                        "復旧方法の追加には対応していません"));
 +    }
 +
 +    @Override
@@ -2026,13 +2099,19 @@ index 0000000..17af87c
 +                TAG,
 +                "createRecoverabilityDegradedIntent: disabled in the microG backend,"
 +                        + " rejecting");
-+        return Promise.rejected();
++        return Promise.rejected(
++                new TrustedVaultFailureException(
++                        LumoErrorReporter.Kind.UNSUPPORTED,
++                        "復旧可能性の改善には対応していません"));
 +    }
 +
 +    @Override
 +    public Promise<PendingIntent> createOptInIntent(CoreAccountInfo accountInfo) {
 +        Log.i(TAG, "createOptInIntent: disabled in the microG backend, rejecting");
-+        return Promise.rejected();
++        return Promise.rejected(
++                new TrustedVaultFailureException(
++                        LumoErrorReporter.Kind.UNSUPPORTED,
++                        "同期用パスフレーズへの切り替えには対応していません"));
 +    }
 +}
 diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/TrustedVaultClient.java
