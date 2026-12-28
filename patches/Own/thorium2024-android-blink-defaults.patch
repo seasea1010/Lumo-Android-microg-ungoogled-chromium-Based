@@ -1,0 +1,51 @@
+subject: Thorium2024 Android: Blink feature defaults (render boost, URN iframes off)
+
+Port of the Android-meaningful parts of Thorium
+thorium-blink-feature-defaults plus disable-privacy-sandbox's
+kAllowURNsInIframes line:
+- kBoostRenderProcessForLoading enabled on Android (Thorium flips the
+  Android TODO(crbug.com/351953350) branch on) and its
+  prioritize_prerendering param set to false, so the foreground
+  renderer is boosted for loading in general, not only prerendering.
+- kAllowURNsInIframes disabled (Privacy Sandbox fenced-frame URN
+  navigation; components/privacy_sandbox is gone in 159 but this
+  Blink feature remains).
+Deliberately not ported from the same Thorium patch:
+kBlockMidiByDefault off (weakens MIDI SysEx permission gating) and
+kFileSystemUrlNavigation on (filesystem: URL navigation surface).
+---
+diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -137,7 +137,7 @@ BASE_FEATURE(kAllowDatapipeDrainedAsBytesConsumerInBFCache,
+ 
+ // Enables URN URLs like those produced by Protected Audience auctions to be
+ // displayed by iframes (instead of requiring fenced frames).
+-BASE_FEATURE(kAllowURNsInIframes, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAllowURNsInIframes, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // A console warning is shown when the opaque url returned from Protected
+ // Audience/selectUrl is used to navigate an iframe. Since fenced frames are not
+@@ -2189,11 +2189,10 @@ BASE_FEATURE_PARAM(bool,
+ // If enabled, force renderer process foregrounded from CommitNavigation to
+ // DOMContentLoad (crbug/351953350).
+ BASE_FEATURE(
+     kBoostRenderProcessForLoading,
+ #if BUILDFLAG(IS_ANDROID)
+-    // TODO(crbug.com/351953350): Enable this feature on Android as well after
+-    // confirming that this feature doesn't regress anything.
+-    base::FEATURE_DISABLED_BY_DEFAULT
++    // Lumo Android: Thorium enables this on Android as well.
++    base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+     base::FEATURE_ENABLED_BY_DEFAULT
+ #endif
+@@ -2211,7 +2211,7 @@ BASE_FEATURE_PARAM(bool,
+                    kBoostRenderProcessForLoadingPrioritizePrerendering,
+                    &kBoostRenderProcessForLoading,
+                    "prioritize_prerendering",
+-                   true);
++                   false);
+ 
+ // If true is specified, kBoostRenderProcessForLoading feature only prioritizes
+ // the renderer process that is used for prerendering. This is a part of an
