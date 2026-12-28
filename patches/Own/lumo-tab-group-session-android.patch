@@ -1,0 +1,347 @@
+subject: Add tab group session save/restore (Android port of desktop 0018)
+
+App-menu save/restore/export for tab groups, using the identical
+LumoTabGroups.json format as desktop (version/groups/title/color/
+urls), so a file saved on either platform restores on the other.
+Restore appends new groups and leaves existing tabs untouched;
+export shares the JSON as text for carrying to desktop. Hidden in
+incognito, like desktop.
+---
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index d1049b4..eea1f02 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -38,6 +38,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoFullPageScreenshot.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoTabGroupSession.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 679efc7..5255b94 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -235,6 +235,9 @@ found in the LICENSE file.
+     <item type="id" name="download_page_id" />
+     <item type="id" name="downloads_menu_id" />
+     <item type="id" name="lumo_full_page_screenshot_menu_id" />
++    <item type="id" name="lumo_save_tab_groups_menu_id" />
++    <item type="id" name="lumo_restore_tab_groups_menu_id" />
++    <item type="id" name="lumo_export_tab_groups_menu_id" />
+     <item type="id" name="duplicate_tab_menu_id" />
+     <item type="id" name="enable_price_tracking_menu_id" />
+     <item type="id" name="exit_id" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index 0101edd..d81d4a5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -4909,6 +4909,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+                         this, currentTab.getWebContents());
+             }
+             RecordUserAction.record("MobileMenuLumoFullPageScreenshot");
++        } else if (id == R.id.lumo_save_tab_groups_menu_id) {
++            org.chromium.chrome.browser.lumo.LumoTabGroupSession.save(
++                    this, getCurrentTabModel());
++            RecordUserAction.record("MobileMenuLumoSaveTabGroups");
++        } else if (id == R.id.lumo_restore_tab_groups_menu_id) {
++            org.chromium.chrome.browser.lumo.LumoTabGroupSession.restore(
++                    this, getCurrentTabModel(), getTabCreator(false));
++            RecordUserAction.record("MobileMenuLumoRestoreTabGroups");
++        } else if (id == R.id.lumo_export_tab_groups_menu_id) {
++            org.chromium.chrome.browser.lumo.LumoTabGroupSession.export(
++                    this, getCurrentTabModel());
++            RecordUserAction.record("MobileMenuLumoExportTabGroups");
+         } else if (id == R.id.exit_id) {
+             ApplicationLifetime.terminate(false);
+         } else if (id == R.id.close_all_tabs_menu_id) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoTabGroupSession.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoTabGroupSession.java
+new file mode 100644
+index 0000000..dbfc261
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoTabGroupSession.java
+@@ -0,0 +1,193 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.widget.Toast;
++
++import org.chromium.base.Token;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tab.TabLaunchType;
++import org.chromium.chrome.browser.tabmodel.TabCreator;
++import org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils;
++import org.chromium.chrome.browser.tabmodel.TabGroupUtils;
++import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.ui.base.PageTransition;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Tab group session save/restore (Android port of Lumo desktop patch 0018). The file format is
++ * identical to desktop's LumoTabGroups.json ({@code {"version":1,"groups":[{"title":...,
++ * "color":...,"urls":[...]}]}}), so a file saved on either platform restores on the other. On
++ * Android the file lives in the app's private files directory; the export menu item shares the
++ * same JSON as text so it can be carried to desktop.
++ */
++@NullMarked
++public final class LumoTabGroupSession {
++    private static final String FILE_NAME = "LumoTabGroups.json";
++    // TabGroupColorId entries: grey, blue, red, yellow, green, pink, purple, cyan, orange.
++    private static final int MAX_COLOR_ID = 8;
++
++    private LumoTabGroupSession() {}
++
++    private static File sessionFile(Activity activity) {
++        return new File(activity.getFilesDir(), FILE_NAME);
++    }
++
++    /** Saves every tab group in {@code model} to LumoTabGroups.json. */
++    public static void save(Activity activity, TabModel model) {
++        JSONObject root = buildJson(activity, model);
++        if (root == null) {
++            Toast.makeText(activity, R.string.lumo_tab_groups_none, Toast.LENGTH_SHORT).show();
++            return;
++        }
++        try {
++            Files.write(
++                    sessionFile(activity).toPath(),
++                    root.toString(2).getBytes(StandardCharsets.UTF_8));
++            Toast.makeText(activity, R.string.lumo_tab_groups_saved, Toast.LENGTH_SHORT).show();
++        } catch (IOException | JSONException e) {
++            Toast.makeText(activity, R.string.lumo_tab_groups_save_failed, Toast.LENGTH_LONG)
++                    .show();
++        }
++    }
++
++    /** Shares the saved JSON (saving first) so it can be restored on desktop. */
++    public static void export(Activity activity, TabModel model) {
++        JSONObject root = buildJson(activity, model);
++        if (root == null) {
++            Toast.makeText(activity, R.string.lumo_tab_groups_none, Toast.LENGTH_SHORT).show();
++            return;
++        }
++        save(activity, model);
++        Intent share = new Intent(Intent.ACTION_SEND);
++        share.setType("text/plain");
++        share.putExtra(Intent.EXTRA_SUBJECT, FILE_NAME);
++        share.putExtra(Intent.EXTRA_TEXT, root.toString());
++        activity.startActivity(
++                Intent.createChooser(
++                        share, activity.getString(R.string.lumo_tab_groups_export)));
++    }
++
++    private static @Nullable JSONObject buildJson(Activity activity, TabModel model) {
++        Map<Token, List<Tab>> tabsByGroup = new LinkedHashMap<>();
++        for (int i = 0; i < model.getCount(); i++) {
++            Tab tab = model.getTabAt(i);
++            if (tab == null || tab.getTabGroupId() == null) continue;
++            tabsByGroup.computeIfAbsent(tab.getTabGroupId(), k -> new ArrayList<>()).add(tab);
++        }
++        if (tabsByGroup.isEmpty()) return null;
++        try {
++            JSONArray groups = new JSONArray();
++            for (Map.Entry<Token, List<Tab>> entry : tabsByGroup.entrySet()) {
++                JSONArray urls = new JSONArray();
++                for (Tab tab : entry.getValue()) {
++                    String url = tab.getUrl().getSpec();
++                    if (!url.isEmpty()) urls.put(url);
++                }
++                if (urls.length() == 0) continue;
++                JSONObject group = new JSONObject();
++                group.put(
++                        "title",
++                        TabGroupTitleUtils.getDisplayableTitle(
++                                activity, model, entry.getKey()));
++                group.put("color", model.getTabGroupColor(entry.getKey()));
++                group.put("urls", urls);
++                groups.put(group);
++            }
++            if (groups.length() == 0) return null;
++            JSONObject root = new JSONObject();
++            root.put("version", 1);
++            root.put("groups", groups);
++            return root;
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++
++    /**
++     * Restores the saved groups as new tab groups appended to {@code model}; existing tabs are
++     * left untouched, like desktop. Anything malformed is skipped.
++     */
++    public static void restore(Activity activity, TabModel model, TabCreator tabCreator) {
++        String json;
++        try {
++            json =
++                    new String(
++                            Files.readAllBytes(sessionFile(activity).toPath()),
++                            StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            Toast.makeText(activity, R.string.lumo_tab_groups_no_file, Toast.LENGTH_SHORT)
++                    .show();
++            return;
++        }
++        int restoredGroups = 0;
++        try {
++            JSONArray groups = new JSONObject(json).optJSONArray("groups");
++            if (groups == null) throw new JSONException("no groups");
++            for (int g = 0; g < groups.length(); g++) {
++                JSONObject group = groups.optJSONObject(g);
++                if (group == null) continue;
++                JSONArray urls = group.optJSONArray("urls");
++                if (urls == null || urls.length() == 0) continue;
++                List<Tab> created = new ArrayList<>();
++                for (int u = 0; u < urls.length(); u++) {
++                    String url = urls.optString(u);
++                    if (url.isEmpty()) continue;
++                    Tab tab =
++                            tabCreator.createNewTab(
++                                    new LoadUrlParams(url, PageTransition.AUTO_TOPLEVEL),
++                                    TabLaunchType.FROM_LONGPRESS_BACKGROUND,
++                                    /* parent= */ null);
++                    if (tab != null) created.add(tab);
++                }
++                if (created.isEmpty()) continue;
++                if (created.size() > 1) {
++                    TabGroupUtils.mergeTabsToDest(
++                            created.subList(1, created.size()),
++                            created.get(0).getId(),
++                            model,
++                            /* tabMovedCallback= */ null);
++                }
++                Token groupId = created.get(0).getTabGroupId();
++                if (groupId != null) {
++                    String title = group.optString("title");
++                    if (!title.isEmpty()) model.setTabGroupTitle(groupId, title);
++                    int color = group.optInt("color", 0);
++                    if (color >= 0 && color <= MAX_COLOR_ID) {
++                        model.setTabGroupColor(groupId, color);
++                    }
++                }
++                restoredGroups++;
++            }
++        } catch (JSONException e) {
++            Toast.makeText(activity, R.string.lumo_tab_groups_restore_failed, Toast.LENGTH_LONG)
++                    .show();
++            return;
++        }
++        Toast.makeText(
++                        activity,
++                        activity.getString(R.string.lumo_tab_groups_restored, restoredGroups),
++                        Toast.LENGTH_SHORT)
++                .show();
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index a7da2d5..a60ce7a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -431,6 +431,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Lumo: full-page screenshot, always in the menu (desktop patch 0017).
+         if (!isIncognitoShowing()) {
+             modelList.add(buildLumoFullPageScreenshotItem());
++            // Lumo: tab group session save/restore/export (desktop patch 0018).
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_save_tab_groups_menu_id, R.string.lumo_save_tab_groups));
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
+         }
+ 
+         // Bookmarks
+@@ -680,6 +687,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // Lumo: full-page screenshot, always in the menu (desktop patch 0017).
+         if (!isIncognitoShowing()) {
+             modelList.add(buildLumoFullPageScreenshotItem());
++            // Lumo: tab group session save/restore/export (desktop patch 0018).
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_save_tab_groups_menu_id, R.string.lumo_save_tab_groups));
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
+         }
+ 
+         // Bookmarks
+@@ -1131,6 +1145,18 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         isMenuIconAtStart()));
+     }
+ 
++    private ListItem buildLumoTabGroupItem(int menuId, int titleRes) {
++        return new ListItem(
++                AppMenuHandler.AppMenuItemType.STANDARD,
++                AppMenuItemUtils.buildModelForStandardMenuItem(
++                        mContext,
++                        getAppMenuItemTheme(),
++                        menuId,
++                        titleRes,
++                        Resources.ID_NULL,
++                        isMenuIconAtStart()));
++    }
++
+     private boolean shouldShowSaveAndShareItem(
+             @Nullable Tab currentTab,
+             boolean isNativePage,
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 4e70f37..8e4bd43 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8881,6 +8881,34 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         スクリーンショットを共有
+       </message>
+ 
++      <message name="IDS_LUMO_SAVE_TAB_GROUPS" desc="App menu item that saves the current tab groups (Android port of desktop patch 0018).">
++        タブグループを保存
++      </message>
++      <message name="IDS_LUMO_RESTORE_TAB_GROUPS" desc="App menu item that restores the saved tab groups.">
++        保存したタブグループを復元
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_EXPORT" desc="App menu item that shares the saved tab group JSON.">
++        タブグループを書き出す
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_NONE" desc="Shown when there are no tab groups to save.">
++        保存できるタブグループがありません
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_SAVED" desc="Shown after saving tab groups.">
++        タブグループを保存しました
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_SAVE_FAILED" desc="Shown when saving tab groups fails.">
++        タブグループを保存できませんでした
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_NO_FILE" desc="Shown when no saved tab group file exists.">
++        保存したタブグループがありません
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_RESTORED" desc="Shown after restoring tab groups; counts the groups.">
++        <ph name="COUNT">$1<ex>2</ex></ph> 個のタブグループを復元しました
++      </message>
++      <message name="IDS_LUMO_TAB_GROUPS_RESTORE_FAILED" desc="Shown when restoring tab groups fails.">
++        タブグループを復元できませんでした
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
