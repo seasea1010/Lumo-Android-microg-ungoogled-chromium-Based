@@ -1,0 +1,322 @@
+subject: Add Lumo MicroG flavor (app.lumo.android.gms) ahead of Morphe flavors
+
+Lumo MicroG is Lumo's own MicroG build: package app.lumo.android.gms,
+account type app.lumo, accounts provider
+app.lumo.android.gms.auth.accounts and Folsom key-retrieval action
+app.lumo.android.gms.auth.key.retrieval.service.START, the same shape
+as the Morphe flavors. Morphe MicroG stays supported side by side.
+
+MicroGFlavor gains LUMO as the highest-priority flavor. The existing
+account-first rule is kept and extended to the priority order
+Lumo MicroG > Morphe MicroG 8 (app.morphe) > legacy 7.x
+(app.revanced) > stock GMS: the first flavor that actually holds an
+account wins, so installing Lumo MicroG next to a Morphe installation
+that holds the account does not break sign-in/sync before an account
+exists in Lumo MicroG, and selection switches once one does. With no
+account anywhere, the highest-priority installed flavor is the target
+for adding one (so a fresh Lumo MicroG install receives new accounts).
+Account lists are still never merged across flavors.
+
+The selection cache and selectInstalledOnly() are generalized from
+per-flavor booleans to a priority-order loop, and FolsomClient's bind
+attempts become: selected flavor first, then the remaining MicroG
+flavors in priority order, then stock GMS (3 attempts per MicroG
+flavor, 1 for stock). The manifest declares app.lumo.android.gms in
+<queries> plus its SPOOFED_PACKAGE_* metadata, so Lumo MicroG is
+visible and can issue tokens as com.android.chrome.
+
+The token path follows via microg/apply_microg_smali_patch.sh v5,
+whose injected helper implements the same rule; keep the two in sync.
+---
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 58875bf..0880431 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -219,6 +219,7 @@ by a child template that "extends" this file.
+     {% endif %}
+ 
+     <queries>
++      <package android:name="app.lumo.android.gms" />
+       <package android:name="app.morphe.android.gms" />
+       <package android:name="app.revanced.android.gms" />
+     </queries>
+@@ -1542,6 +1543,10 @@ by a child template that "extends" this file.
+       {% block base_application_definitions %}
+       {% endblock %}
+ 
++      <meta-data android:name="app.lumo.android.gms.SPOOFED_PACKAGE_NAME"
++          android:value="com.android.chrome" />
++      <meta-data android:name="app.lumo.android.gms.SPOOFED_PACKAGE_SIGNATURE"
++          android:value="38918a453d07199354f8b19af05ec6562ced5788" />
+       <meta-data android:name="app.morphe.android.gms.SPOOFED_PACKAGE_NAME"
+           android:value="com.android.chrome" />
+       <meta-data android:name="app.morphe.android.gms.SPOOFED_PACKAGE_SIGNATURE"
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
+index 0313ee9..b67e61f 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java
+@@ -58,8 +58,9 @@ public class MicroGAccountManagerDelegate implements AccountManagerDelegate {
+ 
+     private final AccountManager mAccountManager;
+     // Which MicroG installation accounts and tokens come from. Re-selected when accounts
+-    // change and before listing them, so installing Morphe MicroG 8 (or removing the legacy
+-    // 7.x) while Lumo is running is picked up without a restart. See MicroGFlavor.
++    // change and before listing them, so installing another MicroG flavor (Lumo MicroG,
++    // Morphe MicroG 8 or the legacy 7.x) or removing one while Lumo is running is picked
++    // up without a restart. See MicroGFlavor.
+     private volatile MicroGFlavor mFlavor;
+     private @Nullable AccountsChangeObserver mObserver;
+ 
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
+index b352ec2..94356cc 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java
+@@ -24,23 +24,32 @@ import java.util.List;
+ /**
+  * Which MicroG installation Lumo talks to.
+  *
+- * <p>Morphe MicroG 8 renamed its package from {@code app.revanced.android.gms} (MicroG RE, 7.x)
+- * to {@code app.morphe.android.gms}, and the account type, the accounts content-provider
+- * authority and the Folsom key-retrieval action all moved to the new prefix with it. Android
+- * treats the two as separate apps, so both can be installed side by side during migration.
++ * <p>Three MicroG flavors can be installed side by side, each a separate app with its own
++ * account type, accounts content-provider authority and Folsom key-retrieval action, all
++ * namespaced by its package prefix: Lumo MicroG ({@code app.lumo.android.gms}), Morphe MicroG
++ * 8 ({@code app.morphe.android.gms}) and the legacy MicroG RE 7.x ({@code
++ * app.revanced.android.gms}, the name Morphe MicroG used before 8 renamed it).
+  *
+  * <p>Account listing, token fetching and Folsom key retrieval must all point at the same
+  * instance, so the choice is made here once and shared. The token path cannot call this class
+  * (it is redirected post-build by microg/apply_microg_smali_patch.sh, which injects a smali
+  * helper implementing the same rule); keep the two in sync.
+  *
+- * <p>Selection rule: the flavor that actually holds an account wins, preferring the new package
+- * when both do, so installing 8.x next to 7.x does not break sync before the account has been
+- * copied over, and Lumo switches to 8.x once it has. With no account anywhere, the new package
+- * is preferred as the target for adding one. With neither installed, stock GMS is used.
++ * <p>Selection rule, in priority order Lumo MicroG, then Morphe MicroG 8, then legacy 7.x:
++ * the first flavor that actually holds an account wins, so installing a higher-priority flavor
++ * next to the one in use does not break sync before an account exists there, and Lumo switches
++ * once one does. With no account anywhere, the highest-priority installed flavor is the target
++ * for adding one. With none installed, stock GMS is used.
+  */
+ @NullMarked
+ public enum MicroGFlavor {
++    // Declaration order is selection priority order (stock GMS last); FolsomClient relies on
++    // values() following it when building its bind-attempt order.
++    LUMO(
++            "app.lumo",
++            "app.lumo.android.gms",
++            "app.lumo.android.gms.auth.accounts",
++            "app.lumo.android.gms.auth.key.retrieval.service.START"),
+     MORPHE(
+             "app.morphe",
+             "app.morphe.android.gms",
+@@ -61,6 +70,9 @@ public enum MicroGFlavor {
+     private static final String PROVIDER_METHOD_GET_ACCOUNTS = "get_accounts";
+     private static final String PROVIDER_EXTRA_ACCOUNTS = "accounts";
+ 
++    /** MicroG flavors in selection priority order; see the class comment. */
++    private static final MicroGFlavor[] PRIORITY = {LUMO, MORPHE, REVANCED};
++
+     public final String accountType;
+     public final String packageName;
+     public final @Nullable String authAuthority;
+@@ -96,7 +108,7 @@ public enum MicroGFlavor {
+      * Whether this flavor holds at least one account. AccountManager is checked first because it
+      * does not start the MicroG process; the content provider is the fallback for when account
+      * visibility hides them, which is why the delegate lists accounts through it. Note that
+-     * calling the new flavor's provider may itself trigger MicroG 8's first-use account copy
++     * calling the Morphe flavor's provider may itself trigger MicroG 8's first-use account copy
+      * from the legacy installation; that only moves migration forward.
+      */
+     public boolean hasAccounts(Context context) {
+@@ -133,17 +145,17 @@ public enum MicroGFlavor {
+     // UI forever. Main-thread callers therefore use selectAsync(), which runs the full
+     // decision on a background thread (coalescing concurrent requests into one) and answers
+     // from this cache while it is fresh. The cache is keyed on the installed packages and on
+-    // which flavors AccountManager can see accounts for, so an account copied from the
+-    // legacy installation to the new one invalidates it immediately; the short TTL covers
++    // which flavors AccountManager can see accounts for, so an account appearing in a
++    // higher-priority flavor invalidates it immediately; the short TTL covers
+     // the case where account visibility hides the copy from AccountManager and only the
+     // provider knows.
+     private static final long SELECT_CACHE_TTL_MS = 10000;
+     private static final Object sSelectLock = new Object();
+     private static @Nullable MicroGFlavor sCachedFlavor;
+-    private static boolean sCachedMorpheInstalled;
+-    private static boolean sCachedRevancedInstalled;
+-    private static boolean sCachedMorpheAccountVisible;
+-    private static boolean sCachedRevancedAccountVisible;
++    // Installed / account-visible state per flavor, indexed by ordinal, as observed when the
++    // cached selection was made. GOOGLE's slots are unused.
++    private static final boolean[] sCachedInstalled = new boolean[values().length];
++    private static final boolean[] sCachedAccountVisible = new boolean[values().length];
+     private static long sCachedAtMs;
+     private static boolean sSelectInFlight;
+     private static final List<Callback<MicroGFlavor>> sSelectWaiters = new ArrayList<>();
+@@ -160,41 +172,36 @@ public enum MicroGFlavor {
+ 
+     private static @Nullable MicroGFlavor cachedFlavorIfValid(Context context) {
+         MicroGFlavor cached;
+-        boolean morpheInstalled;
+-        boolean revancedInstalled;
+-        boolean morpheVisible;
+-        boolean revancedVisible;
++        boolean[] installed = new boolean[values().length];
++        boolean[] visible = new boolean[values().length];
+         long cachedAtMs;
+         synchronized (sSelectLock) {
+             cached = sCachedFlavor;
+-            morpheInstalled = sCachedMorpheInstalled;
+-            revancedInstalled = sCachedRevancedInstalled;
+-            morpheVisible = sCachedMorpheAccountVisible;
+-            revancedVisible = sCachedRevancedAccountVisible;
++            System.arraycopy(sCachedInstalled, 0, installed, 0, installed.length);
++            System.arraycopy(sCachedAccountVisible, 0, visible, 0, visible.length);
+             cachedAtMs = sCachedAtMs;
+         }
+         if (cached == null) return null;
+-        if (MORPHE.isInstalled(context) != morpheInstalled
+-                || REVANCED.isInstalled(context) != revancedInstalled
+-                || MORPHE.hasVisibleAccount(context) != morpheVisible
+-                || REVANCED.hasVisibleAccount(context) != revancedVisible) {
+-            return null;
++        for (MicroGFlavor flavor : PRIORITY) {
++            if (flavor.isInstalled(context) != installed[flavor.ordinal()]
++                    || flavor.hasVisibleAccount(context) != visible[flavor.ordinal()]) {
++                return null;
++            }
+         }
+         if (SystemClock.elapsedRealtime() - cachedAtMs > SELECT_CACHE_TTL_MS) return null;
+         return cached;
+     }
+ 
+     private static void cacheFlavor(
+-            Context context, MicroGFlavor flavor, boolean morpheInstalled,
+-            boolean revancedInstalled) {
+-        boolean morpheVisible = MORPHE.hasVisibleAccount(context);
+-        boolean revancedVisible = REVANCED.hasVisibleAccount(context);
++            Context context, MicroGFlavor flavor, boolean[] installed) {
++        boolean[] visible = new boolean[values().length];
++        for (MicroGFlavor candidate : PRIORITY) {
++            visible[candidate.ordinal()] = candidate.hasVisibleAccount(context);
++        }
+         synchronized (sSelectLock) {
+             sCachedFlavor = flavor;
+-            sCachedMorpheInstalled = morpheInstalled;
+-            sCachedRevancedInstalled = revancedInstalled;
+-            sCachedMorpheAccountVisible = morpheVisible;
+-            sCachedRevancedAccountVisible = revancedVisible;
++            System.arraycopy(installed, 0, sCachedInstalled, 0, installed.length);
++            System.arraycopy(visible, 0, sCachedAccountVisible, 0, visible.length);
+             sCachedAtMs = SystemClock.elapsedRealtime();
+         }
+     }
+@@ -207,27 +214,33 @@ public enum MicroGFlavor {
+     public static MicroGFlavor select(Context context) {
+         MicroGFlavor cached = cachedFlavorIfValid(context);
+         if (cached != null) return cached;
+-        boolean morpheInstalled = MORPHE.isInstalled(context);
+-        boolean revancedInstalled = REVANCED.isInstalled(context);
+-        MicroGFlavor selected;
+-        if (morpheInstalled && MORPHE.hasAccounts(context)) {
+-            selected = MORPHE;
+-        } else if (revancedInstalled && REVANCED.hasAccounts(context)) {
+-            selected = REVANCED;
+-        } else if (morpheInstalled) {
+-            selected = MORPHE;
+-        } else if (revancedInstalled) {
+-            selected = REVANCED;
+-        } else {
+-            selected = GOOGLE;
++        boolean[] installed = new boolean[values().length];
++        for (MicroGFlavor flavor : PRIORITY) {
++            installed[flavor.ordinal()] = flavor.isInstalled(context);
++        }
++        MicroGFlavor selected = GOOGLE;
++        for (MicroGFlavor flavor : PRIORITY) {
++            if (installed[flavor.ordinal()] && flavor.hasAccounts(context)) {
++                selected = flavor;
++                break;
++            }
++        }
++        if (selected == GOOGLE) {
++            for (MicroGFlavor flavor : PRIORITY) {
++                if (installed[flavor.ordinal()]) {
++                    selected = flavor;
++                    break;
++                }
++            }
+         }
+         Log.i(
+                 TAG,
+-                "select: %s (morphe installed=%s, revanced installed=%s)",
++                "select: %s (lumo installed=%s, morphe installed=%s, revanced installed=%s)",
+                 selected,
+-                morpheInstalled,
+-                revancedInstalled);
+-        cacheFlavor(context, selected, morpheInstalled, revancedInstalled);
++                installed[LUMO.ordinal()],
++                installed[MORPHE.ordinal()],
++                installed[REVANCED.ordinal()]);
++        cacheFlavor(context, selected, installed);
+         return selected;
+     }
+ 
+@@ -282,11 +295,10 @@ public enum MicroGFlavor {
+      * actually listing accounts.
+      */
+     public static MicroGFlavor selectInstalledOnly(Context context) {
+-        if (MORPHE.isInstalled(context)) {
+-            return MORPHE;
+-        }
+-        if (REVANCED.isInstalled(context)) {
+-            return REVANCED;
++        for (MicroGFlavor flavor : PRIORITY) {
++            if (flavor.isInstalled(context)) {
++                return flavor;
++            }
+         }
+         return GOOGLE;
+     }
+diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+index f34985b..877b4bb 100644
+--- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
++++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
+@@ -173,20 +173,24 @@ final class FolsomClient {
+      * The bind variants to try, in order. The selected MicroG flavor comes first (its renamed
+      * action, then the standard action, then an explicit component bind; the service is
+      * exported, so naming the class directly reaches it regardless of intent filters), then
+-     * the other MicroG flavor the same way, and finally stock GMS with the standard action
+-     * only. Falling through to the other flavor happens on bind/handshake failure only; once
+-     * connected, errors are reported as-is rather than retried against the other instance.
++     * the remaining MicroG flavors in priority order the same way, and finally stock GMS with
++     * the standard action only. Falling through to another flavor happens on bind/handshake
++     * failure only; once connected, errors are reported as-is rather than retried against
++     * another instance.
+      */
+     private static List<BindAttempt> buildBindAttempts(MicroGFlavor selected) {
+         List<BindAttempt> attempts = new ArrayList<>();
+-        MicroGFlavor[] order =
+-                selected == MicroGFlavor.REVANCED
+-                        ? new MicroGFlavor[] {
+-                            MicroGFlavor.REVANCED, MicroGFlavor.MORPHE, MicroGFlavor.GOOGLE
+-                        }
+-                        : new MicroGFlavor[] {
+-                            MicroGFlavor.MORPHE, MicroGFlavor.REVANCED, MicroGFlavor.GOOGLE
+-                        };
++        // Selected flavor first, then the rest in MicroGFlavor priority order, stock GMS last.
++        List<MicroGFlavor> order = new ArrayList<>();
++        if (selected.isMicroG()) {
++            order.add(selected);
++        }
++        for (MicroGFlavor flavor : MicroGFlavor.values()) {
++            if (flavor.isMicroG() && flavor != selected) {
++                order.add(flavor);
++            }
++        }
++        order.add(MicroGFlavor.GOOGLE);
+         for (MicroGFlavor flavor : order) {
+             if (flavor.isMicroG()) {
+                 attempts.add(

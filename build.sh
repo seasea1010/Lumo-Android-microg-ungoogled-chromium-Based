@@ -385,7 +385,8 @@ done < patches/MicroG/series
   || { echo "FATAL: microG delegate missing"; exit 1; }
 grep -q "app.revanced.android.gms" src/chrome/android/java/AndroidManifest.xml \
   && grep -q "app.morphe.android.gms" src/chrome/android/java/AndroidManifest.xml \
-  || { echo "FATAL: manifest spoofing missing (need legacy and Morphe MicroG 8 names)"; exit 1; }
+  && grep -q "app.lumo.android.gms" src/chrome/android/java/AndroidManifest.xml \
+  || { echo "FATAL: manifest spoofing missing (need Lumo MicroG, Morphe MicroG 8 and legacy names)"; exit 1; }
 [ -f src/components/signin/public/android/java/src/org/chromium/components/signin/MicroGFlavor.java ] \
   || { echo "FATAL: MicroGFlavor missing"; exit 1; }
 grep -q "is_signin_allowed = pref_service_->GetBoolean" \

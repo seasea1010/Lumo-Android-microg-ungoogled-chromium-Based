@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== microG smali patcher v4 (dual MicroG package) ==="
+echo "=== microG smali patcher v5 (Lumo/Morphe/legacy MicroG packages) ==="
 [ "$#" -ge 2 ] || { echo "Usage: $0 <input.apk> <output.apk> [keystore] [keystore_pass]"; exit 1; }
 IN="$1"; OUT="$2"
 KS="${3:-$HOME/.android/debug.keystore}"; KSPASS="${4:-android}"
@@ -73,10 +73,12 @@ PATCHED_DEX=(); TOTAL=0; ALREADY=0
 # MicroG package. Morphe MicroG 8 renamed the package, so v4 instead rewrites
 # the field's two reads (getToken and clearToken, both with a Context first
 # argument) into a call to an injected helper that picks the package at
-# runtime, using the same selection rule as MicroGFlavor in the Java code:
-# the flavor holding an account wins (new preferred), then new, then legacy,
-# then stock GMS. The <clinit> string and the Play Services availability
-# check are left untouched.
+# runtime, using the same selection rule as MicroGFlavor in the Java code.
+# v5 adds Lumo MicroG (app.lumo.android.gms) at the head of that rule: the
+# first flavor holding an account wins in priority order Lumo MicroG, then
+# Morphe MicroG 8, then legacy 7.x; with no account anywhere the
+# highest-priority installed flavor wins; then stock GMS. The <clinit>
+# string and the Play Services availability check are left untouched.
 #
 # R8 packs the primary dex to the 65536 method-reference limit, so adding a
 # helper class (or even one new method reference) to it overflows smali
@@ -95,8 +97,10 @@ _write_helper() {
 
 # Injected post-build by microg/apply_microg_smali_patch.sh. Implements the
 # same MicroG selection rule as org.chromium.components.signin.MicroGFlavor:
-# the flavor holding an account wins (new package preferred when both do),
-# then the new package, then the legacy package, then stock GMS. Keep in sync.
+# the first flavor holding an account wins in priority order Lumo MicroG
+# (app.lumo.android.gms), Morphe MicroG 8 (app.morphe.android.gms), legacy
+# 7.x (app.revanced.android.gms); with no account anywhere the
+# highest-priority installed flavor wins; then stock GMS. Keep in sync.
 
 .method private constructor <init>()V
     .registers 1
@@ -115,36 +119,52 @@ _write_helper() {
 .end method
 
 .method private static selectPackage(Landroid/content/Context;)Ljava/lang/String;
-    .registers 6
-    const-string v2, "app.morphe.android.gms"
-    invoke-static {p0, v2}, Lapp/lumo/microg/MicroGTokenResolver;->isInstalled(Landroid/content/Context;Ljava/lang/String;)Z
+    .registers 7
+    const-string v3, "app.lumo.android.gms"
+    invoke-static {p0, v3}, Lapp/lumo/microg/MicroGTokenResolver;->isInstalled(Landroid/content/Context;Ljava/lang/String;)Z
     move-result v0
-    const-string v2, "app.revanced.android.gms"
-    invoke-static {p0, v2}, Lapp/lumo/microg/MicroGTokenResolver;->isInstalled(Landroid/content/Context;Ljava/lang/String;)Z
+    const-string v3, "app.morphe.android.gms"
+    invoke-static {p0, v3}, Lapp/lumo/microg/MicroGTokenResolver;->isInstalled(Landroid/content/Context;Ljava/lang/String;)Z
     move-result v1
-    if-eqz v0, :check_revanced_account
-    const-string v2, "app.morphe"
-    const-string v3, "content://app.morphe.android.gms.auth.accounts"
-    invoke-static {p0, v2, v3}, Lapp/lumo/microg/MicroGTokenResolver;->hasAccounts(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z
+    const-string v3, "app.revanced.android.gms"
+    invoke-static {p0, v3}, Lapp/lumo/microg/MicroGTokenResolver;->isInstalled(Landroid/content/Context;Ljava/lang/String;)Z
     move-result v2
-    if-eqz v2, :check_revanced_account
+    if-eqz v0, :check_morphe_account
+    const-string v3, "app.lumo"
+    const-string v4, "content://app.lumo.android.gms.auth.accounts"
+    invoke-static {p0, v3, v4}, Lapp/lumo/microg/MicroGTokenResolver;->hasAccounts(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v3
+    if-eqz v3, :check_morphe_account
+    const-string v0, "app.lumo.android.gms"
+    return-object v0
+    :check_morphe_account
+    if-eqz v1, :check_revanced_account
+    const-string v3, "app.morphe"
+    const-string v4, "content://app.morphe.android.gms.auth.accounts"
+    invoke-static {p0, v3, v4}, Lapp/lumo/microg/MicroGTokenResolver;->hasAccounts(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v3
+    if-eqz v3, :check_revanced_account
     const-string v0, "app.morphe.android.gms"
     return-object v0
     :check_revanced_account
-    if-eqz v1, :check_installed
-    const-string v2, "app.revanced"
-    const-string v3, "content://app.revanced.android.gms.auth.accounts"
-    invoke-static {p0, v2, v3}, Lapp/lumo/microg/MicroGTokenResolver;->hasAccounts(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z
-    move-result v2
     if-eqz v2, :check_installed
+    const-string v3, "app.revanced"
+    const-string v4, "content://app.revanced.android.gms.auth.accounts"
+    invoke-static {p0, v3, v4}, Lapp/lumo/microg/MicroGTokenResolver;->hasAccounts(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v3
+    if-eqz v3, :check_installed
     const-string v0, "app.revanced.android.gms"
     return-object v0
     :check_installed
-    if-eqz v0, :check_revanced_installed
+    if-eqz v0, :check_morphe_installed
+    const-string v0, "app.lumo.android.gms"
+    return-object v0
+    :check_morphe_installed
+    if-eqz v1, :check_revanced_installed
     const-string v0, "app.morphe.android.gms"
     return-object v0
     :check_revanced_installed
-    if-eqz v1, :stock_gms
+    if-eqz v2, :stock_gms
     const-string v0, "app.revanced.android.gms"
     return-object v0
     :stock_gms
@@ -212,6 +232,45 @@ _write_helper() {
 SMALI_EOF
 }
 
+# Reassemble PATCHED_DEX, repack and sign. Shared by the normal path and
+# the helper-upgrade path below.
+_finish() {
+echo "[3/5] reassembling"
+for dex in "${PATCHED_DEX[@]}"; do
+  _flat="$(echo "${dex%.dex}" | tr / _)"
+  if ! $SMALI a "$TMP/sm_$_flat" -o "$TMP/new_$_flat.dex" 2>"$TMP/smali.err"; then
+    echo "  ERROR: smali failed on $dex"
+    sed 's/^/    /' "$TMP/smali.err" | head -12
+    exit 1
+  fi
+  cp "$TMP/new_$_flat.dex" "$TMP/apk/$dex"; echo "  rebuilt $dex"
+done
+
+echo "[4/5] repacking"
+if [ "$MODE" = aab ]; then
+  ( cd "$TMP/apk" && zip -r -q -9 "$TMP/patched.apk" . -x "META-INF/*" )
+  cp -f "$TMP/patched.apk" "$OUT"
+  echo "[5/5] bundle written (jarsigner signs it downstream)"
+  echo "=== done ==="; echo "  $OUT ($(du -h "$OUT" | cut -f1))"
+  exit 0
+fi
+rm -rf "$TMP/apk/META-INF"
+( cd "$TMP/apk" && zip -r -q -0 "$TMP/patched.apk" resources.arsc assets/ lib/ 2>/dev/null || true
+  cd "$TMP/apk" && zip -r -q -9 "$TMP/patched.apk" . -x resources.arsc -x "assets/*" -x "lib/*" -x "META-INF/*" )
+
+if [ "$NOSIGN" = 1 ]; then
+  echo "[5/5] aligning (no-sign: caller will sign)"
+  "$ZIPALIGN" -f -p 4 "$TMP/patched.apk" "$OUT"
+else
+  echo "[5/5] aligning + signing"
+  "$ZIPALIGN" -f -p 4 "$TMP/patched.apk" "$TMP/aligned.apk"
+  "$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KSPASS" --out "$OUT" "$TMP/aligned.apk"
+fi
+
+echo "=== done ==="
+echo "  $OUT ($(du -h "$OUT" | cut -f1))"
+}
+
 declare -A DEX_DIR=()
 for dex in "${DEXES[@]}"; do
   d="$TMP/sm_$(echo "${dex%.dex}" | tr / _)"
@@ -223,10 +282,30 @@ for dex in "${DEXES[@]}"; do
 done
 
 if [ "$ALREADY" -gt 0 ]; then
-  echo "  already redirected -- nothing to do, passing input through"
-  cp -f "$IN" "$OUT"
-  echo "=== done (no-op) ==="
-  exit 0
+  HELPER_DEX=""; HELPER_FILE=""
+  for dex in "${DEXES[@]}"; do
+    _hf="${DEX_DIR[$dex]}/app/lumo/microg/MicroGTokenResolver.smali"
+    if [ -f "$_hf" ]; then HELPER_DEX="$dex"; HELPER_FILE="$_hf"; break; fi
+  done
+  if [ -n "$HELPER_FILE" ] && grep -q 'app\.lumo\.android\.gms' "$HELPER_FILE"; then
+    echo "  already redirected (helper knows Lumo MicroG) -- nothing to do, passing input through"
+    cp -f "$IN" "$OUT"
+    echo "=== done (no-op) ==="
+    exit 0
+  fi
+  if [ -n "$HELPER_FILE" ]; then
+    # Redirected by v4 or earlier: the reads already point at the helper, but
+    # the helper predates Lumo MicroG. Replace it in place and reassemble
+    # just its dex; the new helper has the same class/method shape.
+    echo "  already redirected, but helper predates Lumo MicroG -- upgrading it in $HELPER_DEX"
+    _write_helper "${DEX_DIR[$HELPER_DEX]}"
+    PATCHED_DEX=("$HELPER_DEX")
+    _finish
+    exit 0
+  fi
+  echo "!! ERROR: resolveComponent reads present but MicroGTokenResolver class not found."
+  echo "   Refusing to guess; inspect the smali manually."
+  exit 3
 fi
 
 # Locate the GoogleAuthUtil class and its ComponentName field. Class and
@@ -381,37 +460,4 @@ case "$n" in
 esac
 echo "  redirected $TOTAL read(s) — availability checks left on real GMS (correct)"
 
-echo "[3/5] reassembling"
-for dex in "${PATCHED_DEX[@]}"; do
-  _flat="$(echo "${dex%.dex}" | tr / _)"
-  if ! $SMALI a "$TMP/sm_$_flat" -o "$TMP/new_$_flat.dex" 2>"$TMP/smali.err"; then
-    echo "  ERROR: smali failed on $dex"
-    sed 's/^/    /' "$TMP/smali.err" | head -12
-    exit 1
-  fi
-  cp "$TMP/new_$_flat.dex" "$TMP/apk/$dex"; echo "  rebuilt $dex"
-done
-
-echo "[4/5] repacking"
-if [ "$MODE" = aab ]; then
-  ( cd "$TMP/apk" && zip -r -q -9 "$TMP/patched.apk" . -x "META-INF/*" )
-  cp -f "$TMP/patched.apk" "$OUT"
-  echo "[5/5] bundle written (jarsigner signs it downstream)"
-  echo "=== done ==="; echo "  $OUT ($(du -h "$OUT" | cut -f1))"
-  exit 0
-fi
-rm -rf "$TMP/apk/META-INF"
-( cd "$TMP/apk" && zip -r -q -0 "$TMP/patched.apk" resources.arsc assets/ lib/ 2>/dev/null || true
-  cd "$TMP/apk" && zip -r -q -9 "$TMP/patched.apk" . -x resources.arsc -x "assets/*" -x "lib/*" -x "META-INF/*" )
-
-if [ "$NOSIGN" = 1 ]; then
-  echo "[5/5] aligning (no-sign: caller will sign)"
-  "$ZIPALIGN" -f -p 4 "$TMP/patched.apk" "$OUT"
-else
-  echo "[5/5] aligning + signing"
-  "$ZIPALIGN" -f -p 4 "$TMP/patched.apk" "$TMP/aligned.apk"
-  "$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KSPASS" --out "$OUT" "$TMP/aligned.apk"
-fi
-
-echo "=== done ==="
-echo "  $OUT ($(du -h "$OUT" | cut -f1))"
+_finish
