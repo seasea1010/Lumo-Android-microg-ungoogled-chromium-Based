@@ -1,0 +1,292 @@
+subject: Add Lumo Labs experiments and hub (Android port of desktop 0011)
+
+Defines the six Lumo Labs features in ui_features (the five
+desktop 0011 experiments plus kLumoGlicMenu from 0006, which on
+Android restores the Gemini entry that disable-gemini-by-default
+turns off), registers them in about_flags under the desktop flag
+names for Android, and adds a native Lumo Labs settings screen
+listing every experiment. Rows open the matching
+lumo://flags/#<name> entry, the authoritative toggle, since a
+base::Feature cannot be flipped from Java; changes apply after
+restart like desktop. All default off. The hover-card experiment
+has no Android surface (no tab hover cards): its flag exists for
+name parity and Monitor listing, and it is not listed on the
+Labs screen. Entry point is the Lumo settings hub
+(lumo-settings-hub-android); without it the flags are still
+reachable directly.
+---
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 097dccc..3bde9d3 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -669,6 +669,7 @@ chrome_java_resources = [
+   "java/res/xml/google_services_preferences.xml",
+   "java/res/xml/homepage_preferences.xml",
+   "java/res/xml/legal_information_preferences.xml",
++  "java/res/xml/lumo_labs_preferences.xml",
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+   "java/res/xml/personalize_google_services_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 76394eb..b152147 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1090,6 +1090,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/services/gcm/GcmUma.java",
+   "java/src/org/chromium/chrome/browser/settings/DetailedPaneSearchController.java",
+   "java/src/org/chromium/chrome/browser/settings/FragmentDependencyProvider.java",
++  "java/src/org/chromium/chrome/browser/settings/LumoLabsSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/SettingsContainmentHelper.java",
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
+diff --git a/chrome/android/java/res/xml/lumo_labs_preferences.xml b/chrome/android/java/res/xml/lumo_labs_preferences.xml
+new file mode 100644
+index 0000000..9ce1195
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_labs_preferences.xml
+@@ -0,0 +1,38 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_note"
++        android:title="@string/lumo_labs_note_title"
++        android:summary="@string/lumo_labs_note_summary"
++        android:selectable="false" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_glic"
++        android:title="@string/lumo_labs_glic_title"
++        android:summary="@string/lumo_labs_glic_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_dark_schedule"
++        android:title="@string/lumo_labs_dark_schedule_title"
++        android:summary="@string/lumo_labs_dark_schedule_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_tracking_strict"
++        android:title="@string/lumo_labs_tracking_strict_title"
++        android:summary="@string/lumo_labs_tracking_strict_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_full_screenshot"
++        android:title="@string/lumo_labs_full_screenshot_title"
++        android:summary="@string/lumo_labs_full_screenshot_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_tab_group_save"
++        android:title="@string/lumo_labs_tab_group_save_title"
++        android:summary="@string/lumo_labs_tab_group_save_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_labs_all_flags"
++        android:title="@string/lumo_labs_all_flags_title"
++        android:summary="@string/lumo_labs_all_flags_summary" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoLabsSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoLabsSettings.java
+new file mode 100644
+index 0000000..2de8cf7
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoLabsSettings.java
+@@ -0,0 +1,54 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++
++import androidx.preference.Preference;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++
++/**
++ * Lumo Labs hub (Android port of desktop patch 0011, plus the 0006 Glic restore toggle).
++ *
++ * <p>Desktop shows these experiments in the Chrome Labs bubble; Android has no Labs bubble, so
++ * this native settings screen lists every Lumo experiment in one place. Each row opens the
++ * matching chrome://flags entry, which is the authoritative toggle (a base::Feature cannot be
++ * flipped from Java); flag changes apply after a restart, exactly like desktop. All experiments
++ * default to off. The desktop hover-card experiment is not listed: Android has no tab hover
++ * cards, so its flag exists only for name parity with desktop.
++ */
++@NullMarked
++public class LumoLabsSettings extends ChromeBaseSettingsFragment {
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_labs_preferences);
++        getActivity().setTitle(R.string.lumo_labs_title);
++        bindFlag("lumo_labs_glic", "lumo-glic-menu");
++        bindFlag("lumo_labs_dark_schedule", "lumo-dark-mode-schedule");
++        bindFlag("lumo_labs_tracking_strict", "lumo-tracking-protection-strict");
++        bindFlag("lumo_labs_full_screenshot", "lumo-full-page-screenshot");
++        bindFlag("lumo_labs_tab_group_save", "lumo-tab-group-session-save");
++        bindFlag("lumo_labs_all_flags", null);
++    }
++
++    private void bindFlag(String key, @Nullable String flagName) {
++        Preference preference = findPreference(key);
++        if (preference == null) return;
++        preference.setOnPreferenceClickListener(
++                clicked -> {
++                    String url = "lumo://flags" + (flagName == null ? "" : "/#" + flagName);
++                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
++                    intent.setPackage(requireContext().getPackageName());
++                    startActivity(intent);
++                    return true;
++                });
++    }
++}
+diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
+index 85ee098..b15f4ad 100644
+--- a/chrome/browser/about_flags.cc
++++ b/chrome/browser/about_flags.cc
+@@ -5369,6 +5369,36 @@ const FeatureEntry kFeatureEntries[] = {
+ // //tools/flags/generate_unexpire_flags.py.
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/unexpire_flags_gen.inc"
++    // Lumo Labs experiments (Android port of desktop patches
++    // 0006/0011). Names match desktop so chrome://flags links and
++    // the Monitor listing agree across platforms.
++    {"lumo-glic-menu", "Lumo: Gemini menu entry",
++     "Restores the Gemini (Glic) entry point that Lumo disables by "
++     "default on Android.",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoGlicMenu)},
++    {"lumo-hover-card-memory-usage", "Lumo: Hover Card Memory Usage",
++     "Shows the tab's memory usage on the tab hover card. Desktop "
++     "only; kept for flag-name parity.",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoHoverCardMemoryUsage)},
++    {"lumo-dark-mode-schedule", "Lumo: Dark Mode Time Schedule",
++     "Switches between the light and dark themes based on the time "
++     "of day (dark from 19:00 to 07:00, light otherwise).",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoDarkModeSchedule)},
++    {"lumo-tracking-protection-strict",
++     "Lumo: Strict Tracking Protection",
++     "Applies stricter tracking protection: blocks third-party "
++     "cookies, sends Do Not Track, and turns the ad privacy "
++     "features off.",
++     kOsAndroid,
++     FEATURE_VALUE_TYPE(features::kLumoTrackingProtectionStrict)},
++    {"lumo-full-page-screenshot", "Lumo: Full Page Screenshot",
++     "Captures a screenshot of the whole page, beyond the visible "
++     "viewport.",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoFullPageScreenshot)},
++    {"lumo-tab-group-session-save",
++     "Lumo: Tab Group Session Save and Restore",
++     "Saves tab groups as sessions and restores them later.",
++     kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoTabGroupSessionSave)},
+     {switches::kDisableWebGL, flag_descriptions::kDisableWebGLName,
+      flag_descriptions::kDisableWebGLDescription, kOsAll,
+      SINGLE_DISABLE_VALUE_TYPE(switches::kDisableWebGL)},
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 4a34df4..2a444c2 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8460,6 +8460,56 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         Exit immersive playback
+       </message>
+ 
++      <!-- Lumo Labs (Android port of desktop patch 0011). Japanese text is
++           shipped directly, matching the other Lumo settings strings. -->
++      <message name="IDS_LUMO_LABS_TITLE" desc="Title of the Lumo Labs settings screen.">
++        Lumo Labs
++      </message>
++      <message name="IDS_LUMO_LABS_SUMMARY" desc="Summary of the Lumo Labs entry on the Lumo settings hub.">
++        実験的な機能の一覧です
++      </message>
++      <message name="IDS_LUMO_LABS_NOTE_TITLE" desc="Heading note on the Lumo Labs screen.">
++        実験機能について
++      </message>
++      <message name="IDS_LUMO_LABS_NOTE_SUMMARY" desc="Note explaining how Lumo Labs toggles work.">
++        各項目をタップするとフラグ画面が開きます。変更は再起動後に反映されます。すべて既定ではオフです。
++      </message>
++      <message name="IDS_LUMO_LABS_GLIC_TITLE" desc="Lumo Labs experiment that restores the Gemini entry.">
++        Gemini の入口を復活させる
++      </message>
++      <message name="IDS_LUMO_LABS_GLIC_SUMMARY" desc="Description of the Gemini restore experiment.">
++        Lumo が既定で無効にしている Gemini の入口を戻します。
++      </message>
++      <message name="IDS_LUMO_LABS_DARK_SCHEDULE_TITLE" desc="Lumo Labs dark mode schedule experiment.">
++        ダークモードの時間帯自動切替
++      </message>
++      <message name="IDS_LUMO_LABS_DARK_SCHEDULE_SUMMARY" desc="Description of the dark mode schedule experiment.">
++        時間帯に応じてライトテーマとダークテーマを自動で切り替えます。夜間（19時から7時）はダーク、昼間はライトです。
++      </message>
++      <message name="IDS_LUMO_LABS_TRACKING_STRICT_TITLE" desc="Lumo Labs strict tracking protection experiment.">
++        トラッキング防止の厳格モード
++      </message>
++      <message name="IDS_LUMO_LABS_TRACKING_STRICT_SUMMARY" desc="Description of the strict tracking protection experiment.">
++        サードパーティ Cookie のブロック、Do Not Track の送信、広告プライバシー機能の無効化を適用します。
++      </message>
++      <message name="IDS_LUMO_LABS_FULL_SCREENSHOT_TITLE" desc="Lumo Labs full page screenshot experiment.">
++        ページ全体スクリーンショット
++      </message>
++      <message name="IDS_LUMO_LABS_FULL_SCREENSHOT_SUMMARY" desc="Description of the full page screenshot experiment.">
++        表示範囲を超えたページ全体のスクリーンショットを撮れるようにします。
++      </message>
++      <message name="IDS_LUMO_LABS_TAB_GROUP_SAVE_TITLE" desc="Lumo Labs tab group session save experiment.">
++        タブグループのセッション保存／復元
++      </message>
++      <message name="IDS_LUMO_LABS_TAB_GROUP_SAVE_SUMMARY" desc="Description of the tab group session save experiment.">
++        タブグループをセッションとして保存し、後で復元できるようにします。
++      </message>
++      <message name="IDS_LUMO_LABS_ALL_FLAGS_TITLE" desc="Entry that opens the full flags page from Lumo Labs.">
++        すべてのフラグを開く
++      </message>
++      <message name="IDS_LUMO_LABS_ALL_FLAGS_SUMMARY" desc="Description of the all-flags entry.">
++        lumo://flags を開きます。
++      </message>
+       <!-- Graceful Shutdown strings -->
+       <message name="IDS_GRACEFUL_SHUTDOWN_TITLE" desc="Title of the notification shown when Chrome is finishing shutting down.">
+         Finishing shut down
+diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
+index 880a017..5c8cc75 100644
+--- a/chrome/browser/ui/ui_features.cc
++++ b/chrome/browser/ui/ui_features.cc
+@@ -90,6 +90,16 @@ BASE_FEATURE(kFindInPageSkipViewport, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++// Lumo Labs experiments (Android port of desktop patches 0006/0011),
++// all off by default.
++BASE_FEATURE(kLumoGlicMenu, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kLumoHoverCardMemoryUsage, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kLumoDarkModeSchedule, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kLumoTrackingProtectionStrict,
++             base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kLumoFullPageScreenshot, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kLumoTabGroupSessionSave, base::FEATURE_DISABLED_BY_DEFAULT);
++
+ #if BUILDFLAG(IS_LINUX)
+ // Gives browser windows of non-default profiles their own identity for the
+ // desktop environment: the X11 WM_CLASS res_name and the Wayland app_id are set
+diff --git a/chrome/browser/ui/ui_features.h b/chrome/browser/ui/ui_features.h
+index d762cb0..8aa895a 100644
+--- a/chrome/browser/ui/ui_features.h
++++ b/chrome/browser/ui/ui_features.h
+@@ -57,6 +57,19 @@ BASE_DECLARE_FEATURE(kFindInPageSkipViewport);
+ 
+ BASE_DECLARE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen);
+ 
++// Lumo Labs experiments (Android port of desktop patches 0006/0011).
++// All default to off and are toggled from the Lumo Labs settings
++// screen / chrome://flags. The implementing patches (0015-0018
++// ports) check these features; the hover-card experiment has no
++// Android surface (no tab hover cards) and exists so the flag and
++// the Monitor listing stay in step with desktop.
++BASE_DECLARE_FEATURE(kLumoGlicMenu);
++BASE_DECLARE_FEATURE(kLumoHoverCardMemoryUsage);
++BASE_DECLARE_FEATURE(kLumoDarkModeSchedule);
++BASE_DECLARE_FEATURE(kLumoTrackingProtectionStrict);
++BASE_DECLARE_FEATURE(kLumoFullPageScreenshot);
++BASE_DECLARE_FEATURE(kLumoTabGroupSessionSave);
++
+ #if BUILDFLAG(IS_LINUX)
+ BASE_DECLARE_FEATURE(kLinuxPerProfileAppId);
+ #endif
