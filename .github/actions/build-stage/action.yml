@@ -40,6 +40,9 @@ runs:
         ARCH: ${{ inputs.architecture }}
         SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         GH_TOKEN: ${{ github.token }}
+        GOOGLE_API_KEY: ${{ inputs.google_api_key }}
+        GOOGLE_DEFAULT_CLIENT_ID: ${{ inputs.google_default_client_id }}
+        GOOGLE_DEFAULT_CLIENT_SECRET: ${{ inputs.google_default_client_secret }}
       run: bash .github/scripts/hosted-import.sh
 
     - name: Build
@@ -74,6 +77,7 @@ runs:
         path: build-tree.tar.zst
         retention-days: 1
         overwrite: true
+        if-no-files-found: error
         compression-level: 0
 
     - name: Stage keystore from secrets
@@ -112,7 +116,13 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-${{ inputs.architecture }}
-        path: /mnt/ugc/releases/${{ env.UGC_VERSION }}/ChromePublic_${{ inputs.architecture }}.apk
+        path: |
+          /mnt/ugc/releases/${{ env.UGC_VERSION }}/ChromePublic_${{ inputs.architecture }}.apk
+          /mnt/ugc/releases/${{ env.UGC_VERSION }}/ChromePublic_${{ inputs.architecture }}.aab
+          /mnt/ugc/releases/${{ env.UGC_VERSION }}/ChromePublic_${{ inputs.architecture }}.apk.mapping
+          /mnt/ugc/releases/${{ env.UGC_VERSION }}/ChromePublic_${{ inputs.architecture }}_symbols.zip
+          /mnt/ugc/releases/${{ env.UGC_VERSION }}/sha256sums.txt
         retention-days: 14
         overwrite: true
+        if-no-files-found: error
         compression-level: 0
