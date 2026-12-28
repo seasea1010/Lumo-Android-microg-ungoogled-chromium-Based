@@ -1,0 +1,187 @@
+subject: Add Lumo development-stage label (desktop patch 0008)
+
+A small dark pill in the bottom-right corner of every window states that
+this browser is still in an experimental development stage, matching the
+desktop position. It never takes touches or focus. Shown by default and
+can be hidden in Settings > Appearance > Theme.
+Apply after lumo-dark-schedule-android.patch (shared settings files).
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+index b552e17..9ae7e8a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -13,12 +13,15 @@ import android.app.ActivityManager.TaskDescription;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.content.res.Configuration;
++import android.graphics.Color;
++import android.graphics.drawable.GradientDrawable;
+ import android.os.Build;
+ import android.os.Build.VERSION;
+ import android.os.Build.VERSION_CODES;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.view.Gravity;
+ import android.view.MenuItem;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -26,6 +29,7 @@ import android.view.ViewStub;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.LinearLayout.LayoutParams;
++import android.widget.TextView;
+ 
+ import androidx.annotation.CallSuper;
+ import androidx.annotation.CheckResult;
+@@ -291,6 +295,52 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+         }
+     }
+ 
++    @Override
++    protected void onPostCreate(@Nullable Bundle savedInstanceState) {
++        super.onPostCreate(savedInstanceState);
++        addLumoDevStageLabel();
++    }
++
++    /**
++     * Lumo development-stage label (desktop patch 0008): a small pill pinned to the bottom-right
++     * corner of every window, stating that this browser is still in an experimental development
++     * stage. It never takes touches or focus, so taps pass through to the page below it. The
++     * fixed dark pill with white text stays readable over any content, in light and dark mode
++     * alike. It can be hidden in Settings &gt; Appearance &gt; Theme.
++     */
++    private void addLumoDevStageLabel() {
++        if (!ChromeSharedPreferences.getInstance()
++                .readBoolean(ChromePreferenceKeys.LUMO_DEV_STAGE_LABEL_ENABLED, true)) {
++            return;
++        }
++        View decorView = getWindow().getDecorView();
++        if (!(decorView instanceof ViewGroup)) return;
++
++        float density = getResources().getDisplayMetrics().density;
++        TextView label = new TextView(this);
++        label.setText(org.chromium.chrome.browser.night_mode.R.string.lumo_dev_stage_label);
++        label.setTextColor(Color.WHITE);
++        label.setTextSize(10);
++        int horizontalPadding = Math.round(8 * density);
++        int verticalPadding = Math.round(3 * density);
++        label.setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding);
++        GradientDrawable background = new GradientDrawable();
++        background.setColor(Color.rgb(32, 33, 36));
++        background.setCornerRadius(8 * density);
++        label.setBackground(background);
++        label.setClickable(false);
++        label.setFocusable(false);
++        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++
++        FrameLayout.LayoutParams params =
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        params.gravity = Gravity.BOTTOM | Gravity.END;
++        int margin = Math.round(6 * density);
++        params.setMargins(margin, margin, margin, margin);
++        ((ViewGroup) decorView).addView(label, params);
++    }
++
+     @Override
+     protected void onStart() {
+         super.onStart();
+diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+index 8066028..74e0d79 100644
+--- a/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
++++ b/chrome/browser/preferences/android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java
+@@ -439,6 +439,11 @@ public final class ChromePreferenceKeys {
+     public static final String LUMO_DARK_MODE_SCHEDULE_PURE_BLACK =
+             "Chrome.Theme.LumoDarkModeSchedule.PureBlack";
+ 
++    // Lumo development-stage label (desktop patch 0008). Shown by default;
++    // can be hidden in Settings > Appearance > Theme.
++    public static final String LUMO_DEV_STAGE_LABEL_ENABLED =
++            "Chrome.Theme.LumoDevStageLabel.Enabled";
++
+     public static final String PURE_BLACK = "Chrome.Theme.PureBlack";
+ 
+     public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
+@@ -1242,6 +1247,7 @@ public final class ChromePreferenceKeys {
+                 LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED,
+                 LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE,
+                 LUMO_DARK_MODE_SCHEDULE_PURE_BLACK,
++                LUMO_DEV_STAGE_LABEL_ENABLED,
+                 PURE_BLACK,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED,
+                 ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
+diff --git a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+index ebb688f..feb4fe9 100644
+--- a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+@@ -22,6 +22,10 @@ found in the LICENSE file.
+         android:key="lumo_dark_mode_schedule_pure_black"
+         android:title="@string/lumo_dark_mode_schedule_pure_black_title"
+         android:summary="@string/lumo_dark_mode_schedule_pure_black_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_dev_stage_label"
++        android:title="@string/lumo_dev_stage_label_title"
++        android:summary="@string/lumo_dev_stage_label_summary" />
+     <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+         android:key="pure_black"
+         android:title="@string/pure_black_title"
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+index ba9a28b..7dcd15a 100644
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+@@ -170,6 +170,26 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                 });
+     }
+ 
++    private void setUpDevStageLabelPreference() {
++        ChromeSwitchPreference devStageLabel =
++                (ChromeSwitchPreference) findPreference("lumo_dev_stage_label");
++        if (devStageLabel == null) return;
++        devStageLabel.setChecked(
++                ChromeSharedPreferences.getInstance()
++                        .readBoolean(ChromePreferenceKeys.LUMO_DEV_STAGE_LABEL_ENABLED, true));
++        devStageLabel.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    ChromeSharedPreferences.getInstance()
++                            .writeBoolean(
++                                    ChromePreferenceKeys.LUMO_DEV_STAGE_LABEL_ENABLED,
++                                    (boolean) newValue);
++                    // The label is attached when an activity is created, so
++                    // offer a relaunch like the pure black switch does.
++                    showRestartSnackbar();
++                    return true;
++                });
++    }
++
+     @Override
+     public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
+         SettingsUtils.addPreferencesFromResource(this, R.xml.theme_preferences);
+@@ -202,6 +222,7 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                 });
+ 
+         setUpDarkModeSchedulePreferences();
++        setUpDevStageLabelPreference();
+ 
+         ChromeSwitchPreference pureBlack =
+                 (ChromeSwitchPreference) findPreference("pure_black");
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 802fafe..6be9f8c 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -1256,6 +1256,15 @@ For more settings that use data to improve your Chrome experience, go to <ph nam
+       </if>
+ 
+       <!-- Themes settings -->
++      <message name="IDS_LUMO_DEV_STAGE_LABEL" desc="Small label pinned to the bottom-right corner of every Lumo window stating that the browser is still in an experimental development stage.">
++        このブラウザは開発中の試験版です
++      </message>
++      <message name="IDS_LUMO_DEV_STAGE_LABEL_TITLE" desc="Title of the switch in Appearance - Theme that shows or hides the development-stage label.">
++        試験版ラベルを表示する
++      </message>
++      <message name="IDS_LUMO_DEV_STAGE_LABEL_SUMMARY" desc="Summary under the development-stage label switch.">
++        画面の右下に、このブラウザが開発中の試験版であることを示す小さなラベルを表示します。
++      </message>
+       <message name="IDS_LUMO_DARK_MODE_SCHEDULE_TITLE" desc="Title of the switch in Appearance - Theme that switches between light and dark theme by time of day.">
+         時刻でダークテーマに切り替える
+       </message>
