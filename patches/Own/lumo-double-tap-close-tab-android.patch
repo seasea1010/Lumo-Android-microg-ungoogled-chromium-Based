@@ -1,0 +1,102 @@
+subject: Add double-tap to close tab (Android port of desktop 0035)
+
+Tab-strip double-tap/double-click closes the tab, mirroring the
+desktop double-click experiment. Off by default with a settings
+switch; the first tap still selects the tab normally and taps on
+the close button itself are excluded.
+---
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index c78e765..9ac8d13 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -155,5 +155,11 @@ found in the LICENSE file.
+         android:title="@string/lumo_restore_tab_button_title"
+         android:summary="@string/lumo_restore_tab_button_summary"
+         android:persistent="false"/>
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_double_tap_close"
++        android:order="35"
++        android:title="@string/lumo_double_tap_close_title"
++        android:summary="@string/lumo_double_tap_close_summary"
++        android:persistent="false"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+index 33c93ca..9851812 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+@@ -651,6 +651,10 @@ public class StripLayoutHelper
+ 
+     // Tab hover state.
+     private @Nullable StripLayoutTab mLastHoveredTab;
++
++    // Lumo double-tap-to-close state (desktop patch 0035).
++    private int mLumoLastClickedTabId = Tab.INVALID_TAB_ID;
++    private long mLumoLastClickTimeMs;
+     private @Nullable TabHoverCardView mTabHoverCardView;
+     private long mLastHoverCardExitTime;
+ 
+@@ -3307,7 +3311,22 @@ public class StripLayoutHelper
+         }
+         if (MotionEventUtils.isSecondaryClick(buttons)) {
+             showContextMenu(clickedView);
++        } else if (clickedView instanceof StripLayoutTab clickedTab
++                && !clickedTab.checkCloseHitTest(x, y)
++                && org.chromium.chrome.browser.lumo.LumoFeaturePrefs
++                        .doubleTapCloseEnabled(mContext)
++                && clickedTab.getTabId() == mLumoLastClickedTabId
++                && time - mLumoLastClickTimeMs <= 400) {
++            // Lumo (desktop patch 0035): a second tap/click on the same tab
++            // within 400ms closes it, like the desktop double-click. Off by
++            // default; the first tap still selects the tab normally.
++            mLumoLastClickedTabId = Tab.INVALID_TAB_ID;
++            handleCloseButtonClick(clickedTab, buttons);
+         } else {
++            if (clickedView instanceof StripLayoutTab clickedTab) {
++                mLumoLastClickedTabId = clickedTab.getTabId();
++                mLumoLastClickTimeMs = time;
++            }
+             clickedView.handleClick(time, buttons, modifiers);
+         }
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index f783990..11683d2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -128,6 +128,7 @@ public class MainSettings extends ChromeBaseSettingsFragment
+     public static final String PREF_NOTIFICATIONS = "notifications";
+     public static final String PREF_LUMO_EXTENSION_NOTIFY = "lumo_extension_notify";
+     public static final String PREF_LUMO_RESTORE_TAB_BUTTON = "lumo_restore_tab_button";
++    public static final String PREF_LUMO_DOUBLE_TAP_CLOSE = "lumo_double_tap_close";
+     // Profile pref behind the switch above (Android port of Lumo desktop patch 0063, same pref
+     // name as desktop; registered in native RegisterProfilePrefs, default on).
+     private static final String LUMO_EXTENSION_NOTIFY_PREF = "lumo.extension_notify.enabled";
+@@ -533,6 +534,10 @@ public class MainSettings extends ChromeBaseSettingsFragment
+                 PREF_LUMO_RESTORE_TAB_BUTTON,
+                 org.chromium.chrome.browser.lumo.LumoFeaturePrefs.KEY_RESTORE_TAB_BUTTON,
+                 false);
++        wireLumoFeatureSwitch(
++                PREF_LUMO_DOUBLE_TAP_CLOSE,
++                org.chromium.chrome.browser.lumo.LumoFeaturePrefs.KEY_DOUBLE_TAP_CLOSE,
++                false);
+ 
+         maybeAddSearchHeaderPreference();
+     }
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 0929c2d..c88c016 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8959,6 +8959,13 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         閉じたタブを復元
+       </message>
+ 
++      <message name="IDS_LUMO_DOUBLE_TAP_CLOSE_TITLE" desc="Label of the double-tap-to-close switch (Android port of desktop patch 0035).">
++        ダブルタップでタブを閉じる
++      </message>
++      <message name="IDS_LUMO_DOUBLE_TAP_CLOSE_SUMMARY" desc="Description of the double-tap-to-close switch.">
++        タブストリップのタブをダブルタップ／ダブルクリックで閉じます。既定では無効です
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
