@@ -1,0 +1,157 @@
+diff --git a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+--- a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+@@ -78,7 +78,8 @@
+             android:id="@+id/extensions_toolbar_container_stub"
+             android:inflatedId="@+id/extensions_toolbar_container"
+             android:layout_width="wrap_content"
+-            android:layout_height="match_parent" />
++            android:layout_height="?attr/toolbarButtonHeight"
++            android:layout_marginVertical="?attr/toolbarButtonMarginVertical" />
+ 
+         <org.chromium.chrome.browser.toolbar.top.ToggleTabStackButton
+             android:id="@+id/tab_switcher_button"
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListMediator.java
+@@ -856,6 +856,7 @@
+     public void fitActionsWithinWidth(int availableWidth) {
+         // If this is called during an animation (e.g. the user resizes window during pinning /
+         // unpinning animation), we abandon the animation and update to the new state instantly.
++        mAvailableWidthForPinnedActions = availableWidth;
+         reconcileActionItems();
+     }
+ 
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListCoordinator.java
+@@ -210,7 +210,11 @@
+         }
+ 
+         mMediator.fitActionsWithinWidth(availableWidth);
+-        return mContainer.getWidth();
++        // The container may not have been laid out yet (or may still hold the
++        // pre-fit width), so report the width the fitted models will occupy.
++        int itemWidth =
++                mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_button_width);
++        return Math.min(availableWidth, mModels.size() * itemWidth);
+     }
+ 
+     /**
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -335,6 +335,8 @@
+     private boolean mTabOrModelChanged;
+ 
+     private @Nullable ExtensionsToolbarCoordinator mExtensionsToolbarCoordinator;
++    private int mLastExtensionsAvailableWidth = -1;
++    private int mLastExtensionsOverflowWidth = -1;
+ 
+     // The following are some properties used during animation.  We use explicit property classes
+     // to avoid the cost of reflection for each animation setup.
+@@ -535,7 +537,12 @@
+     public void setExtensionsToolbarCoordinator(
+             ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
+         mExtensionsToolbarCoordinator = extensionsToolbarCoordinator;
+-        mExtensionsToolbarCoordinator.getMenuButtonWidthConsumer().updateVisibility(99999);
++        // Width allocation happens in onLayout(), where the real toolbar
++        // width and the other buttons' measured widths are known. Granting
++        // unlimited width here let the pinned extension row grow past the
++        // left edge of the phone toolbar and cover the home button.
++        mLastExtensionsAvailableWidth = -1;
++        requestLayout();
+         updateRippleBackground();
+     }
+ 
+@@ -704,6 +711,77 @@
+         }
+ 
+         return super.onTouchEvent(ev);
++    }
++
++    @Override
++    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++        super.onLayout(changed, left, top, right, bottom);
++        if (allocateExtensionsToolbarWidth(right - left)) {
++            // The extension row changed size; lay out again with the
++            // corrected width. The next pass computes the same allocation,
++            // so this does not loop.
++            requestLayout();
++        }
++    }
++
++    /**
++     * Gives the extensions toolbar only the width left over after the home
++     * (or back) button, a minimum location bar, and the other right-side
++     * buttons (optional/signin, tab switcher, menu). Consumers are served
++     * in the same priority order as on tablet: popped-out action, request
++     * access, extensions menu, then the pinned action list, which hides
++     * pinned actions that do not fit instead of overflowing.
++     *
++     * @return Whether the allocation changed and a relayout is needed.
++     */
++    private boolean allocateExtensionsToolbarWidth(int toolbarWidth) {
++        if (mExtensionsToolbarCoordinator == null || toolbarWidth <= 0) return false;
++        View extensionsContainer = findViewById(R.id.extensions_toolbar_container);
++        if (extensionsContainer == null) return false;
++
++        int leftButtonWidth = getBoundsAfterAccountingForLeftButton();
++        int otherRightButtonsWidth =
++                mToolbarButtonsContainer.getMeasuredWidth()
++                        - extensionsContainer.getMeasuredWidth();
++        boolean isNtp = mVisualState == VisualState.NEW_TAB_NORMAL
++                && mTabSwitcherState == STATIC_TAB;
++        int minLocationBarWidth =
++                isNtp
++                        ? mToolbarSidePaddingForNtp
++                        : (int) (112 * getResources().getDisplayMetrics().density);
++        int availableWidth =
++                Math.max(
++                        0,
++                        toolbarWidth
++                                - leftButtonWidth
++                                - minLocationBarWidth
++                                - otherRightButtonsWidth);
++        int extensionsWidth = extensionsContainer.getMeasuredWidth();
++        if (availableWidth == mLastExtensionsAvailableWidth
++                && (extensionsWidth <= availableWidth + 1
++                        || extensionsWidth == mLastExtensionsOverflowWidth)) {
++            return false;
++        }
++        mLastExtensionsOverflowWidth = extensionsWidth;
++        mLastExtensionsAvailableWidth = availableWidth;
++
++        int remaining = availableWidth;
++        remaining -=
++                mExtensionsToolbarCoordinator
++                        .getPoppedOutActionWidthConsumer()
++                        .updateVisibility(remaining);
++        remaining -=
++                mExtensionsToolbarCoordinator
++                        .getRequestAccessButtonWidthConsumer()
++                        .updateVisibility(remaining);
++        remaining -=
++                mExtensionsToolbarCoordinator
++                        .getMenuButtonWidthConsumer()
++                        .updateVisibility(remaining);
++        mExtensionsToolbarCoordinator
++                .getActionListWidthConsumer()
++                .updateVisibility(Math.max(0, remaining));
++        return true;
+     }
+ 
+     @Override
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinatorImpl.java
+@@ -510,7 +510,8 @@
+     }
+ 
+     private void updateMenuIconVisibility() {
+-        int visibility = shouldShowMenuIcon() ? View.VISIBLE : View.GONE;
++        int visibility =
++                shouldShowMenuIcon() && mCanShowMenuIcon ? View.VISIBLE : View.GONE;
+         mContainer.findViewById(R.id.extensions_menu_button).setVisibility(visibility);
+     }
+ 
