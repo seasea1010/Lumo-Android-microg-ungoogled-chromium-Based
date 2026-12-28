@@ -410,6 +410,19 @@ for _layer in Extensions Extensions/Ultimatum Extensions/misc Extensions/helium 
   echo "$_layer: layer applied"
 done
 
+# Lumo: Thorium ffmpeg decoders (HEVC parser/decoder, AC3/EAC3).
+# These patches are rooted at src/third_party/ffmpeg, not src.
+while read -r _ep; do
+  case "$_ep" in ''|'#'*) continue;; esac
+  _f="patches/ffmpeg/$_ep"
+  [ -f "$_f" ] || { echo "FATAL: missing ffmpeg patch: $_ep"; exit 1; }
+  if   ( cd src/third_party/ffmpeg && git apply --whitespace=nowarn "../../../$_f" ) 2>/dev/null; then echo "ffmpeg: applied $_ep"
+  elif ( cd src/third_party/ffmpeg && git apply --3way --whitespace=nowarn "../../../$_f" ) 2>/dev/null; then echo "ffmpeg: applied 3way $_ep"
+  elif ( cd src/third_party/ffmpeg && patch -p1 --forward --no-backup-if-mismatch -i "../../../$_f" >/tmp/ff.out 2>&1 ); then echo "ffmpeg: applied patch $_ep"
+  else tail -5 /tmp/ff.out 2>/dev/null; echo "FATAL: ffmpeg patch failed: $_ep"; exit 1; fi
+done < patches/ffmpeg/series
+echo "ffmpeg: layer applied"
+
 grep -q "is_desktop_android_thorium" src/build/config/chrome_build.gni \
   || { echo "FATAL: desktop-android buildflags missing"; exit 1; }
 grep -q "base::FEATURE_ENABLED_BY_DEFAULT" \
