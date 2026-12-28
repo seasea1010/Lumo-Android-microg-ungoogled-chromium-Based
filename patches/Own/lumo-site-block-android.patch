@@ -1,0 +1,827 @@
+subject: Add site access restriction (Android port of desktop 0062)
+
+Complete port of Lumo desktop patch 0062: domains added in
+Settings > Site access restriction (subdomains included) cannot be
+opened at all until removed there or the restriction is switched
+off. A NavigationThrottle blocks main-frame and subframe
+navigations (address bar, links, redirects, new tabs, custom tabs)
+with a Japanese block page that has no bypass button, and a
+URLLoaderThrottle (including the keepalive path) cancels
+subresource, fetch/XHR and sendBeacon requests to blocked hosts.
+The list ships empty and the toggle defaults on, exactly like
+desktop; no personal restrictions are baked in. Changes apply
+immediately from the live profile prefs. The only storage
+difference is that Android keeps the domains in a string pref (one
+per line) because the Java PrefService bridge has no list
+accessors. Known limits match desktop: WebSocket and DNS prefetch
+are not covered, and already-loaded or back-forward-cached pages
+keep what they have until they navigate or reload.
+---
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 76394eb..2283f21 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1093,6 +1093,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/settings/SettingsContainmentHelper.java",
+ 
+   # LINT.IfChange(MainSettingsBuildRule)
++  "java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/MainSettings.java",
+ 
+   # LINT.ThenChange(//components/browser_ui/settings/android/java/src/org/chromium/components/browser_ui/settings/search/SettingsIndexData.java:MainSettingsClassName)
+diff --git a/chrome/android/java/res/xml/lumo_site_block_preferences.xml b/chrome/android/java/res/xml/lumo_site_block_preferences.xml
+new file mode 100644
+index 0000000..e229d2c
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_site_block_preferences.xml
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_site_block_enabled"
++        android:title="@string/lumo_site_block_enabled_title"
++        android:summary="@string/lumo_site_block_enabled_summary" />
++    <EditTextPreference
++        android:key="lumo_site_block_add"
++        android:title="@string/lumo_site_block_add_title"
++        android:summary="@string/lumo_site_block_add_summary"
++        android:dialogTitle="@string/lumo_site_block_add_title"
++        android:dialogMessage="@string/lumo_site_block_add_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_site_block_list"
++        android:title="@string/lumo_site_block_list_title" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 17f7871..d9f3de0 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -40,6 +40,12 @@ found in the LICENSE file.
+         android:key="address_bar"
+         android:order="7"
+         android:title="@string/address_bar_settings"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoSiteBlockSettings"
++        android:key="lumo_site_block"
++        android:order="8"
++        android:title="@string/lumo_site_block_title"
++        android:summary="@string/lumo_site_block_summary"/>
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:fragment="org.chromium.chrome.browser.privacy.settings.PrivacySettings"
+         android:key="privacy"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java
+new file mode 100644
+index 0000000..db2caf9
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java
+@@ -0,0 +1,188 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.os.Bundle;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++import androidx.preference.EditTextPreference;
++import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.components.browser_ui.settings.ChromeBasePreference;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++import org.chromium.components.prefs.PrefService;
++import org.chromium.components.user_prefs.UserPrefs;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * Site access restriction settings (Android port of Lumo desktop patch 0062). Domains added here
++ * (subdomains included) cannot be opened at all -- navigation lands on a block page with no
++ * bypass -- until they are removed here or the restriction is switched off. The list ships empty;
++ * nothing is blocked until the user adds a domain. State lives in profile prefs (read live by
++ * lumo::site_block in native code), so changes apply immediately with no restart. The domains pref
++ * is a string holding one domain per line because the Java PrefService bridge has no list
++ * accessors; the user-visible behaviour matches desktop.
++ */
++@NullMarked
++public class LumoSiteBlockSettings extends ChromeBaseSettingsFragment {
++    static final String PREF_ENABLED = "lumo.site_block.enabled";
++    static final String PREF_DOMAINS = "lumo.site_block.domains";
++
++    private static final String KEY_ENABLED = "lumo_site_block_enabled";
++    private static final String KEY_ADD = "lumo_site_block_add";
++    private static final String KEY_LIST = "lumo_site_block_list";
++
++    private @Nullable ChromeSwitchPreference mEnabledPref;
++    private @Nullable PreferenceCategory mListCategory;
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_site_block_preferences);
++        getActivity().setTitle(R.string.lumo_site_block_title);
++
++        mEnabledPref = (ChromeSwitchPreference) findPreference(KEY_ENABLED);
++        assert mEnabledPref != null;
++        mEnabledPref.setChecked(prefs().getBoolean(PREF_ENABLED));
++        mEnabledPref.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    prefs().setBoolean(PREF_ENABLED, (Boolean) newValue);
++                    return true;
++                });
++
++        EditTextPreference addPref = (EditTextPreference) findPreference(KEY_ADD);
++        assert addPref != null;
++        // Do not persist through the preference framework; the profile
++        // pref below is the single source of truth.
++        addPref.setPersistent(false);
++        addPref.setText("");
++        addPref.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    addDomain(String.valueOf(newValue));
++                    return false;
++                });
++
++        mListCategory = (PreferenceCategory) findPreference(KEY_LIST);
++        refreshList();
++    }
++
++    private PrefService prefs() {
++        return UserPrefs.get(getProfile());
++    }
++
++    private List<String> storedDomains() {
++        List<String> domains = new ArrayList<>();
++        for (String raw : prefs().getString(PREF_DOMAINS).split("\n")) {
++            String domain = normalizeDomain(raw);
++            if (domain != null && !domains.contains(domain)) domains.add(domain);
++        }
++        Collections.sort(domains);
++        return domains;
++    }
++
++    private void storeDomains(List<String> domains) {
++        prefs().setString(PREF_DOMAINS, String.join("\n", domains));
++    }
++
++    private void addDomain(String input) {
++        String domain = normalizeDomain(input);
++        if (domain == null) {
++            Toast.makeText(
++                            getContext(), R.string.lumo_site_block_invalid, Toast.LENGTH_LONG)
++                    .show();
++            return;
++        }
++        List<String> domains = storedDomains();
++        if (!domains.contains(domain)) {
++            domains.add(domain);
++            Collections.sort(domains);
++            storeDomains(domains);
++        }
++        refreshList();
++    }
++
++    private void removeDomain(String domain) {
++        List<String> domains = storedDomains();
++        domains.remove(domain);
++        storeDomains(domains);
++        refreshList();
++    }
++
++    private void refreshList() {
++        if (mListCategory == null) return;
++        mListCategory.removeAll();
++        List<String> domains = storedDomains();
++        if (domains.isEmpty()) {
++            ChromeBasePreference empty = new ChromeBasePreference(getContext());
++            empty.setTitle(R.string.lumo_site_block_empty);
++            empty.setEnabled(false);
++            empty.setPersistent(false);
++            mListCategory.addPreference(empty);
++            return;
++        }
++        for (String domain : domains) {
++            ChromeBasePreference pref = new ChromeBasePreference(getContext());
++            pref.setTitle(domain);
++            pref.setSummary(R.string.lumo_site_block_remove_summary);
++            pref.setPersistent(false);
++            pref.setOnPreferenceClickListener(
++                    preference -> {
++                        new AlertDialog.Builder(getContext())
++                                .setTitle(domain)
++                                .setMessage(R.string.lumo_site_block_remove_confirm)
++                                .setPositiveButton(
++                                        R.string.lumo_site_block_remove,
++                                        (dialog, which) -> removeDomain(domain))
++                                .setNegativeButton(android.R.string.cancel, null)
++                                .show();
++                        return true;
++                    });
++            mListCategory.addPreference(pref);
++        }
++    }
++
++    /**
++     * Mirrors lumo::site_block::NormalizeDomain: accepts a bare domain, a pasted URL or a
++     * wildcard, and returns null for anything that is not a plausible ASCII domain (IDN names must
++     * be entered in punycode, "xn--...").
++     */
++    static @Nullable String normalizeDomain(String input) {
++        String text = input.trim().toLowerCase(Locale.ROOT);
++        int schemeEnd = text.indexOf("://");
++        if (schemeEnd >= 0) text = text.substring(schemeEnd + 3);
++        if (text.startsWith("*.")) text = text.substring(2);
++        int pathStart = text.length();
++        for (char c : new char[] {'/', '?', '#'}) {
++            int idx = text.indexOf(c);
++            if (idx >= 0) pathStart = Math.min(pathStart, idx);
++        }
++        text = text.substring(0, pathStart);
++        int portStart = text.indexOf(':');
++        if (portStart >= 0) text = text.substring(0, portStart);
++        while (text.endsWith(".")) text = text.substring(0, text.length() - 1);
++        if (text.isEmpty() || text.length() > 253 || !text.contains(".")) return null;
++        for (String label : text.split("\\.", -1)) {
++            if (label.isEmpty() || label.length() > 63 || label.startsWith("-")
++                    || label.endsWith("-")) {
++                return null;
++            }
++            for (int i = 0; i < label.length(); i++) {
++                char c = label.charAt(i);
++                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
++                if (!ok) return null;
++            }
++        }
++        return text;
++    }
++}
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 147d152..70e64b4 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1021,6 +1021,8 @@ source_set("core") {
+     "global_features.cc",
+     "icon_manager.cc",
+     "intranet_redirect_detector.cc",
++    "lumo/lumo_site_block.cc",
++    "lumo/lumo_site_block.h",
+     "memory_details.cc",
+     "net_benchmarking.cc",
+     "platform_util_internal.cc",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 1289ace..eceac53 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -118,6 +118,7 @@
+ #include "chrome/browser/language_detection/language_detection_model_service_factory.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/loader/keep_alive_request_tracker.h"
++#include "chrome/browser/lumo/lumo_site_block.h"
+ #include "chrome/browser/media/audio_service_util.h"
+ #include "chrome/browser/media/autoplay_policy_status_observer.h"
+ #include "chrome/browser/media/media_engagement_service.h"
+@@ -5811,6 +5812,12 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++  // Lumo (Android port of desktop patch 0062): site access
++  // restriction. Registered for every navigation (main frame and
++  // subframes, any WebContents); decides from the live profile
++  // prefs.
++  registry.AddThrottle(
++      lumo::site_block::CreateNavigationThrottle(registry));
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+@@ -6297,6 +6304,15 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+   ChromeNavigationUIData* chrome_navigation_ui_data =
+       static_cast<ChromeNavigationUIData*>(navigation_ui_data);
+ 
++  // Lumo (Android port of desktop patch 0062): cancel subresource
++  // requests to blocked domains too, not just navigations. Null
++  // (no throttle) when the profile blocks nothing.
++  if (auto site_block_throttle =
++          lumo::site_block::MaybeCreateUrlLoaderThrottle(profile);
++      site_block_throttle) {
++    result.push_back(std::move(site_block_throttle));
++  }
++
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+   if (auto safe_browsing_throttle = MaybeCreateSafeBrowsingURLLoaderThrottle(
+           request, browser_context, wc_getter, frame_tree_node_id,
+@@ -6420,6 +6436,15 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   CHECK(profile, base::NotFatalUntil::M163);
+ 
++  // Lumo (Android port of desktop patch 0062): keepalive requests
++  // (fetch with keepalive, sendBeacon) get their throttles here
++  // instead of CreateURLLoaderThrottles, so block those too.
++  if (auto site_block_throttle =
++          lumo::site_block::MaybeCreateUrlLoaderThrottle(profile);
++      site_block_throttle) {
++    result.push_back(std::move(site_block_throttle));
++  }
++
+ #if BUILDFLAG(IS_ANDROID)
+   auto [client_data_header, unused_is_custom_tab] =
+       GetClientDataHeader(frame_tree_node_id);
+diff --git a/chrome/browser/lumo/lumo_site_block.cc b/chrome/browser/lumo/lumo_site_block.cc
+new file mode 100644
+index 0000000..33c432b
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_site_block.cc
+@@ -0,0 +1,290 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_site_block.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/web_contents.h"
++#include "net/base/net_errors.h"
++#include "net/url_request/redirect_info.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++#include "url/gurl.h"
++
++namespace lumo::site_block {
++
++namespace {
++
++bool IsValidDomainLabel(std::string_view label) {
++  if (label.empty() || label.size() > 63 || label.front() == '-' ||
++      label.back() == '-') {
++    return false;
++  }
++  for (char c : label) {
++    if (!base::IsAsciiAlphaNumeric(c) && c != '-') {
++      return false;
++    }
++  }
++  return true;
++}
++
++std::string EscapeHtml(std::string_view text) {
++  std::string out;
++  for (char c : text) {
++    switch (c) {
++      case '&':
++        out += "&amp;";
++        break;
++      case '<':
++        out += "&lt;";
++        break;
++      case '>':
++        out += "&gt;";
++        break;
++      case '"':
++        out += "&quot;";
++        break;
++      default:
++        out += c;
++    }
++  }
++  return out;
++}
++
++// The block page shown instead of a blocked navigation. Deliberately
++// has no "proceed anyway" affordance: the only way back in is the
++// settings page, which is the whole point of the feature.
++std::string BlockPageHtml(std::string_view host) {
++  return "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\">"
++         "<title>アクセスが制限されています</title>"
++         "<style>body{font-family:sans-serif;margin:0;display:flex;"
++         "align-items:center;justify-content:center;min-height:100vh;"
++         "background:#202124;color:#e8eaed}"
++         "main{max-width:480px;padding:32px;text-align:center}"
++         "h1{font-size:22px;font-weight:500}"
++         "p{color:#bdc1c6;line-height:1.7}"
++         ".host{color:#e8eaed;font-weight:600}</style></head><body><main>"
++         "<h1>このサイトへのアクセスは制限されています</h1>"
++         "<p><span class=\"host\">" +
++         EscapeHtml(host) +
++         "</span> は、Lumo のサイトアクセス制限で"
++         "ブロックされています。</p>"
++         "<p>開けるようにするには、設定の"
++         "「サイトアクセス制限」でこのドメインを削除するか、"
++         "制限をオフにしてください。</p>"
++         "</main></body></html>";
++}
++
++bool UrlMatchesDomains(const GURL& url,
++                       const std::vector<std::string>& domains) {
++  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
++    return false;
++  }
++  const std::string_view host = url.host();
++  for (const std::string& domain : domains) {
++    if (HostMatchesDomain(host, domain)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++class SiteBlockNavigationThrottle : public content::NavigationThrottle {
++ public:
++  explicit SiteBlockNavigationThrottle(
++      content::NavigationThrottleRegistry& registry)
++      : content::NavigationThrottle(registry) {}
++
++  ThrottleCheckResult WillStartRequest() override { return Check(); }
++  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
++  // Re-check when the response arrives too, in case the domain was
++  // added while this navigation was already in flight.
++  ThrottleCheckResult WillProcessResponse() override {
++    return Check(/*is_response=*/true);
++  }
++
++  const char* GetNameForLogging() override {
++    return "LumoSiteBlockNavigationThrottle";
++  }
++
++ private:
++  ThrottleCheckResult Check(bool is_response = false) {
++    content::WebContents* web_contents =
++        navigation_handle()->GetWebContents();
++    if (!web_contents) {
++      return PROCEED;
++    }
++    Profile* profile =
++        Profile::FromBrowserContext(web_contents->GetBrowserContext());
++    const GURL& url = navigation_handle()->GetURL();
++    if (!profile || !IsUrlBlocked(profile, url)) {
++      return PROCEED;
++    }
++    // BLOCK_REQUEST / BLOCK_RESPONSE (not CANCEL) so the frame lands
++    // on the block page instead of silently keeping the previous
++    // page, for subframes as well as the main frame.
++    return {is_response ? BLOCK_RESPONSE : BLOCK_REQUEST,
++            net::ERR_BLOCKED_BY_CLIENT, BlockPageHtml(url.host())};
++  }
++};
++
++class SiteBlockUrlLoaderThrottle : public blink::URLLoaderThrottle {
++ public:
++  explicit SiteBlockUrlLoaderThrottle(std::vector<std::string> domains)
++      : domains_(std::move(domains)) {}
++
++  void WillStartRequest(network::ResourceRequest* request,
++                        bool* defer) override {
++    if (UrlMatchesDomains(request->url, domains_)) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
++                                 "Lumo site access restriction");
++    }
++  }
++
++  void WillRedirectRequest(
++      net::RedirectInfo* redirect_info,
++      const network::mojom::URLResponseHead& response_head,
++      bool* defer,
++      network::HttpRequestHeadersUpdateParams* headers_update_params)
++      override {
++    if (UrlMatchesDomains(redirect_info->new_url, domains_)) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
++                                 "Lumo site access restriction");
++    }
++  }
++
++ private:
++  const std::vector<std::string> domains_;
++};
++
++}  // namespace
++
++std::optional<std::string> NormalizeDomain(std::string_view input) {
++  std::string text(base::TrimWhitespaceASCII(input, base::TRIM_ALL));
++  text = base::ToLowerASCII(text);
++  // Accept a pasted URL or wildcard as well as a bare domain.
++  const size_t scheme_end = text.find("://");
++  if (scheme_end != std::string::npos) {
++    text = text.substr(scheme_end + 3);
++  }
++  if (base::StartsWith(text, "*.")) {
++    text = text.substr(2);
++  }
++  const size_t path_start = text.find_first_of("/?#");
++  if (path_start != std::string::npos) {
++    text = text.substr(0, path_start);
++  }
++  const size_t port_start = text.find(':');
++  if (port_start != std::string::npos) {
++    text = text.substr(0, port_start);
++  }
++  while (!text.empty() && text.back() == '.') {
++    text.pop_back();
++  }
++  if (text.empty() || text.size() > 253 ||
++      text.find('.') == std::string::npos) {
++    return std::nullopt;
++  }
++  size_t label_start = 0;
++  while (label_start <= text.size()) {
++    const size_t dot = text.find('.', label_start);
++    const std::string_view label =
++        std::string_view(text).substr(
++            label_start,
++            dot == std::string::npos ? std::string::npos
++                                     : dot - label_start);
++    if (!IsValidDomainLabel(label)) {
++      return std::nullopt;
++    }
++    if (dot == std::string::npos) {
++      break;
++    }
++    label_start = dot + 1;
++  }
++  return text;
++}
++
++namespace {
++
++// "example.com." is the same host as "example.com" (a trailing dot
++// just makes the name fully qualified), and GURL keeps the dot, so
++// strip trailing dots before comparing or the restriction could be
++// bypassed by typing the dotted form.
++std::string_view StripTrailingDots(std::string_view host) {
++  while (!host.empty() && host.back() == '.') {
++    host.remove_suffix(1);
++  }
++  return host;
++}
++
++}  // namespace
++
++bool HostMatchesDomain(std::string_view host, std::string_view domain) {
++  host = StripTrailingDots(host);
++  domain = StripTrailingDots(domain);
++  if (host.empty() || domain.empty()) {
++    return false;
++  }
++  if (host == domain) {
++    return true;
++  }
++  return host.size() > domain.size() &&
++         host.ends_with(domain) &&
++         host[host.size() - domain.size() - 1] == '.';
++}
++
++std::vector<std::string> GetBlockedDomains(Profile* profile) {
++  std::vector<std::string> domains;
++  if (!profile) {
++    return domains;
++  }
++  PrefService* prefs = profile->GetPrefs();
++  if (!prefs->GetBoolean(prefs::kLumoSiteBlockEnabled)) {
++    return domains;
++  }
++  // Android stores one domain per line in a string pref (the Java
++  // PrefService bridge has no list accessors).
++  for (std::string_view raw :
++       base::SplitStringPiece(prefs->GetString(prefs::kLumoSiteBlockDomains),
++                              "\n", base::TRIM_WHITESPACE,
++                              base::SPLIT_WANT_NONEMPTY)) {
++    std::optional<std::string> domain = NormalizeDomain(raw);
++    if (domain &&
++        std::find(domains.begin(), domains.end(), *domain) ==
++            domains.end()) {
++      domains.push_back(*domain);
++    }
++  }
++  return domains;
++}
++
++bool IsUrlBlocked(Profile* profile, const GURL& url) {
++  return UrlMatchesDomains(url, GetBlockedDomains(profile));
++}
++
++std::unique_ptr<content::NavigationThrottle> CreateNavigationThrottle(
++    content::NavigationThrottleRegistry& registry) {
++  return std::make_unique<SiteBlockNavigationThrottle>(registry);
++}
++
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateUrlLoaderThrottle(
++    Profile* profile) {
++  std::vector<std::string> domains = GetBlockedDomains(profile);
++  if (domains.empty()) {
++    return nullptr;
++  }
++  return std::make_unique<SiteBlockUrlLoaderThrottle>(std::move(domains));
++}
++
++}  // namespace lumo::site_block
+diff --git a/chrome/browser/lumo/lumo_site_block.h b/chrome/browser/lumo/lumo_site_block.h
+new file mode 100644
+index 0000000..57b981a
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_site_block.h
+@@ -0,0 +1,95 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
++#define CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++class GURL;
++class Profile;
++
++namespace blink {
++class URLLoaderThrottle;
++}  // namespace blink
++
++namespace content {
++class NavigationThrottle;
++class NavigationThrottleRegistry;
++}  // namespace content
++
++namespace lumo::site_block {
++
++// Site access restriction (Android port of Lumo desktop patch 0062):
++// a per-profile list of domains the user has chosen to make
++// unreachable until they remove them again on the site-block
++// settings screen (Settings -> "サイトアクセス制限"). The list ships
++// EMPTY; nothing is blocked until the user adds a domain themselves.
++// Enforcement is two-layered, both driven straight from the profile
++// prefs so a settings change takes effect immediately, with no
++// restart:
++//   * a NavigationThrottle (CreateNavigationThrottle, registered
++//     for every navigation from
++//     ChromeContentBrowserClient::CreateThrottlesForNavigation)
++//     that blocks main-frame and subframe navigations -- address
++//     bar, links, redirects, new tabs, custom tabs, any
++//     WebContents -- and shows a block page with no bypass button;
++//   * a URLLoaderThrottle (MaybeCreateUrlLoaderThrottle, added in
++//     ChromeContentBrowserClient::CreateURLLoaderThrottles and
++//     CreateURLLoaderThrottlesForKeepAlive) that cancels
++//     subresource and keepalive requests to blocked hosts, so an
++//     allowed page cannot pull scripts, frames' resources,
++//     fetch/XHR, sendBeacon or media from a blocked domain either.
++// Known limits (same as desktop): WebSocket connections and DNS
++// prefetch are not URLLoader requests and are not covered; a page
++// already open when a domain is added keeps what it has loaded
++// until it navigates or reloads (new requests from it are still
++// cancelled). The same goes for a page prerendered or held in the
++// back-forward cache before the domain was added: activation of an
++// already-loaded page does not run navigation throttles, so it can
++// still be shown once, though its new requests are cancelled and
++// any reload or navigation lands on the block page.
++//
++// Storage note: desktop stores the domains in a list pref. The
++// Android Java PrefService bridge has no list accessors, so here
++// kLumoSiteBlockDomains is a string pref holding one domain per
++// line. The user-visible behaviour is identical.
++
++// Normalises what the user typed on the settings screen into a bare
++// domain ("https://www.Example.com/path" and "*.example.com" both
++// become "www.example.com" / "example.com"). Returns nullopt for
++// anything that is not a plausible ASCII domain (IDN names must be
++// entered in punycode, "xn--...").
++std::optional<std::string> NormalizeDomain(std::string_view input);
++
++// Whether |host| is |domain| itself or a subdomain of it. Both are
++// expected lower-case ASCII (GURL::host() already is).
++bool HostMatchesDomain(std::string_view host, std::string_view domain);
++
++// The profile's current blocked domains, normalised and de-duplicated.
++// Empty when the feature is switched off or the list is empty.
++std::vector<std::string> GetBlockedDomains(Profile* profile);
++
++// Whether |url| (http/https) points at a blocked domain for
++// |profile| right now.
++bool IsUrlBlocked(Profile* profile, const GURL& url);
++
++// Navigation throttle for one navigation; always created, decides
++// per navigation from the live prefs.
++std::unique_ptr<content::NavigationThrottle> CreateNavigationThrottle(
++    content::NavigationThrottleRegistry& registry);
++
++// URL loader throttle for one request, or nullptr when nothing is
++// blocked for |profile| (the common case: no per-request cost
++// beyond reading the prefs once per loader creation).
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateUrlLoaderThrottle(
++    Profile* profile);
++
++}  // namespace lumo::site_block
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 4d70dcc..1211f8c 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2111,6 +2111,11 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+                           const std::string& locale) {
+   TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
++  // Lumo site access restriction (Android port of desktop patch
++  // 0062): on by default, but the blocked-domain list ships empty.
++  registry->RegisterBooleanPref(prefs::kLumoSiteBlockEnabled, true);
++  registry->RegisterStringPref(prefs::kLumoSiteBlockDomains,
++                               std::string());
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 40d0079..f7dbca8 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8310,6 +8310,46 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         Enterprise signals disclaimer bottom sheet is closed
+       </message>
+ 
++      <!-- Lumo site access restriction (Android port of desktop patch 0062).
++           Japanese text is shipped directly, matching the desktop
++           settings strings; the list ships empty. -->
++      <message name="IDS_LUMO_SITE_BLOCK_TITLE" desc="Title of the Lumo site access restriction settings screen.">
++        サイトアクセス制限
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_SUMMARY" desc="Summary of the Lumo site access restriction entry on the main settings screen.">
++        指定したドメインのサイトを開けないようにします
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_ENABLED_TITLE" desc="Label of the on/off toggle on the Lumo site access restriction settings screen.">
++        サイトアクセス制限を有効にする
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_ENABLED_SUMMARY" desc="Description of the on/off toggle on the Lumo site access restriction settings screen.">
++        下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。変更はすぐに反映され、このプロファイルにだけ効きます。
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_ADD_TITLE" desc="Label of the domain input on the Lumo site access restriction settings screen.">
++        ブロックするドメインを追加
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_ADD_SUMMARY" desc="Description of the domain input on the Lumo site access restriction settings screen.">
++        例: example.com（サブドメインもまとめてブロックされます。www.example.com と入れると www だけが対象になります。日本語ドメインは xn-- から始まる形で入力してください）
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_LIST_TITLE" desc="Heading of the blocked-domain list on the Lumo site access restriction settings screen.">
++        ブロック中のドメイン
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_EMPTY" desc="Empty-list note on the Lumo site access restriction settings screen.">
++        ブロック中のドメインはありません。
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_INVALID" desc="Error shown for an invalid domain on the Lumo site access restriction settings screen.">
++        ドメインの形式が正しくありません。example.com のような形で入力してください。
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_REMOVE" desc="Remove button on the Lumo site access restriction settings screen.">
++        削除
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_REMOVE_SUMMARY" desc="Hint under a blocked domain on the Lumo site access restriction settings screen.">
++        タップすると削除できます
++      </message>
++      <message name="IDS_LUMO_SITE_BLOCK_REMOVE_CONFIRM" desc="Confirmation shown before removing a blocked domain on the Lumo site access restriction settings screen.">
++        このドメインのブロックを解除しますか？
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index 0aa7b40..f33eb2b 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -66,6 +66,18 @@ static_assert(std::string_view(kDisableScreenshots) ==
+ inline constexpr char kDownloadBubblePartialViewEnabled[] =
+     "download_bubble.partial_view_enabled";
+ 
++// Lumo site access restriction (Android port of desktop patch 0062):
++// when enabled, the domains in kLumoSiteBlockDomains (subdomains
++// included) cannot be opened until removed on the site-block
++// settings screen. The domain list ships empty; nothing is blocked
++// by default. On Android the domains pref is a string holding one
++// domain per line (the Java PrefService bridge has no list
++// accessors); desktop stores a list under the same key.
++inline constexpr char kLumoSiteBlockEnabled[] =
++    "lumo.site_block.enabled";
++inline constexpr char kLumoSiteBlockDomains[] =
++    "lumo.site_block.domains";
++
+ // An integer counting the number of download bubble partial view impressions.
+ // The partial view shows up automatically when downloads are complete. This
+ // is used to decide whether to show the setting for suppressing the partial
