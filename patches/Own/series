@@ -42,3 +42,5 @@ fix-upstream-android-download-media.patch
 fix-upstream-android-toolbar.patch
 fix-upstream-android-webui-narrow.patch
 fix-upstream-android-strings.patch
+lumo-startup-password-lock-android.patch
+lumo-launch-notify-android.patch

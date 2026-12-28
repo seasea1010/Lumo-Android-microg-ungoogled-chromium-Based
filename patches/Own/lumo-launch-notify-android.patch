@@ -1,0 +1,750 @@
+subject: Add Lumo launch notification (desktop 0046 port)
+
+Complete Android port of desktop patch 0046, adapted to an explicit
+opt-in with a user-configured destination: off by default, nothing
+baked into the build (no endpoint, no distribution id, no signing
+key; the desktop build-time secret injection and endpoint
+obfuscation are not used on Android, and the Linux removal is why
+this must not come back silently). The user enables it in Settings
+> Privacy and security and types their own HTTPS endpoint, optional
+id, and optional hex signing key (stored encrypted with an
+AndroidKeyStore key). Semantics kept from desktop: first launch
+only after enabling, marker written before the send so a failed
+send is never retried, same JSON fields and HMAC-SHA256 signature
+over "<id>.<build>.<ts>", HTTPS only, no cookies, 10 second
+timeout, fire-and-forget. Sent after the startup lock unlocks so
+the pw field reports owner/friend; omitted when the lock is off.
+Depends on the startup password lock patch before it in the series.
+---
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -36,6 +36,7 @@
+   "java/src/org/chromium/chrome/browser/KeyboardShortcuts.java",
+   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+   "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
++  "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+   "java/src/org/chromium/chrome/browser/PlayServicesVersionInfo.java",
+diff --git a/chrome/android/java/res/xml/privacy_preferences.xml b/chrome/android/java/res/xml/privacy_preferences.xml
+--- a/chrome/android/java/res/xml/privacy_preferences.xml
++++ b/chrome/android/java/res/xml/privacy_preferences.xml
+@@ -50,6 +50,10 @@
+         android:key="lumo_startup_lock"
+         android:title="@string/lumo_startup_lock_title"
+         android:summary="@string/lumo_startup_lock_summary_off" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_launch_notify"
++        android:title="@string/lumo_launch_notify_title"
++        android:summary="@string/lumo_launch_notify_summary_off" />
+     <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+         android:key="close_tabs_on_exit"
+         android:title="@string/close_tabs_on_exit_title"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -55,6 +55,7 @@
+ import org.chromium.chrome.browser.flags.ChromeFeatures;
+ import org.chromium.chrome.browser.flags.ChromeSwitches;
+ import org.chromium.chrome.browser.language.GlobalAppLocaleController;
++import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
+ import org.chromium.chrome.browser.night_mode.GlobalNightModeStateProviderHolder;
+ import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
+@@ -291,6 +292,10 @@
+         // ChromeActivity is gated, so the settings entry is not a way
+         // around the lock.
+         LumoStartupLock.maybeShowLock(this);
++        // Lumo (launch notification, desktop patch 0046 port):
++        // opt-in, user-configured destination, first launch only.
++        // No-op while locked; the unlock path calls it again.
++        LumoLaunchNotify.maybeNotify(this);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -81,6 +81,7 @@
+ import org.chromium.chrome.browser.ActivityTabProvider;
+ import org.chromium.chrome.browser.ActivityUtils;
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
++import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
+ import org.chromium.chrome.browser.ChromeActivitySessionTracker;
+ import org.chromium.chrome.browser.ChromeApplicationImpl;
+@@ -1897,6 +1898,10 @@
+         // the user-set password before tabbed/custom-tab content can be
+         // used. No-op when the lock is off or already unlocked.
+         LumoStartupLock.maybeShowLock(this);
++        // Lumo (launch notification, desktop patch 0046 port):
++        // opt-in, user-configured destination, first launch only.
++        // No-op while locked; the unlock path calls it again.
++        LumoLaunchNotify.maybeNotify(this);
+     }
+ 
+     @Override
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java
+@@ -0,0 +1,503 @@
++// Copyright 2026 The Lumo Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.lumo;
++
++import android.app.Activity;
++import android.app.ActivityManager;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.content.pm.PackageInfo;
++import android.os.Build;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.text.InputType;
++import android.util.Base64;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AlertDialog;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.security.InvalidAlgorithmParameterException;
++import java.security.InvalidKeyException;
++import java.security.KeyStore;
++import java.security.KeyStoreException;
++import java.security.NoSuchAlgorithmException;
++import java.security.NoSuchProviderException;
++import java.security.UnrecoverableKeyException;
++import java.security.cert.CertificateException;
++import java.util.Arrays;
++
++import javax.crypto.BadPaddingException;
++import javax.crypto.Cipher;
++import javax.crypto.IllegalBlockSizeException;
++import javax.crypto.KeyGenerator;
++import javax.crypto.Mac;
++import javax.crypto.NoSuchPaddingException;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++import javax.crypto.spec.SecretKeySpec;
++
++/**
++ * Lumo launch notification for Android: a complete port of the desktop
++ * patch 0046, adapted to an explicit opt-in with a user-configured
++ * destination.
++ *
++ * <p>Desktop 0046 is a leak detector for a private distribution: the
++ * endpoint is obfuscated in the binary, a distribution id and HMAC
++ * signing key are injected at build time from secrets, and the first
++ * launch of a user data directory sends one signed ping (id, build,
++ * timestamp, signature, OS, CPU, memory, and which startup-lock password
++ * unlocked: "owner" or "friend"), then a marker suppresses every later
++ * launch. The Linux build dropped the feature, which is exactly why the
++ * Android port must not resurrect it silently: here it is off by
++ * default, nothing is baked into the build (no endpoint, no distribution
++ * id, no signing key), and the user explicitly enables it in Settings
++ * &gt; Privacy and security and types their own HTTPS endpoint, optional
++ * id, and optional hex signing key.
++ *
++ * <p>Semantics kept from desktop: first launch only after enabling (the
++ * marker is written before the send is attempted, so a failed or offline
++ * send is never retried; the settings dialog can reset the marker to
++ * re-arm it), the same JSON field names, the same signature
++ * (HMAC-SHA256 over "{@code <id>.<build>.<ts>}", hex), HTTPS only, no
++ * cookies, a 10 second timeout, fire-and-forget on a background thread,
++ * and startup is never delayed or blocked. The ping is sent after the
++ * startup lock (desktop patch 0019) has unlocked, so the {@code pw}
++ * field can report the unlock kind; with the lock disabled the field is
++ * omitted, as on desktop profiles that never saw the lock. No browsing
++ * history, device name, or user data is sent.
++ *
++ * <p>The signing key the user enters is stored encrypted with an
++ * AndroidKeyStore AES-GCM key, never in plaintext preferences, and is
++ * only decrypted in memory to compute the signature.
++ */
++@NullMarked
++public final class LumoLaunchNotify {
++    private static final String PREFS_NAME = "lumo_launch_notify";
++    private static final String KEY_ENABLED = "enabled";
++    private static final String KEY_ENDPOINT = "endpoint";
++    private static final String KEY_DIST_ID = "dist_id";
++    private static final String KEY_SIGNING_KEY_ENCRYPTED = "signing_key_encrypted";
++    private static final String KEY_MARKER_SENT = "marker_sent";
++    private static final String KEYSTORE_ALIAS = "lumo_launch_notify_key";
++    private static final int TIMEOUT_MS = 10_000;
++
++    private static boolean sCheckedThisProcess;
++
++    private LumoLaunchNotify() {}
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext()
++                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    public static boolean isEnabled(Context context) {
++        SharedPreferences prefs = prefs(context);
++        return prefs.getBoolean(KEY_ENABLED, false)
++                && prefs.getString(KEY_ENDPOINT, null) != null;
++    }
++
++    /** String resource describing the current state for the settings row. */
++    public static int settingsSummaryRes(Context context) {
++        return isEnabled(context)
++                ? R.string.lumo_launch_notify_summary_on
++                : R.string.lumo_launch_notify_summary_off;
++    }
++
++    /**
++     * Called from gated activities' onResume and right after the startup
++     * lock unlocks. Sends at most once per process, and only on the
++     * first launch after the user enabled the feature (marker absent).
++     * No-op while the startup lock is still locked, so the unlock kind
++     * is known before the payload is built.
++     */
++    public static void maybeNotify(Activity activity) {
++        if (sCheckedThisProcess || activity.isFinishing()) return;
++        if (LumoStartupLock.isEnabled(activity) && !LumoStartupLock.isUnlocked()) {
++            return;
++        }
++        sCheckedThisProcess = true;
++        SharedPreferences prefs = prefs(activity);
++        if (!isEnabled(activity) || prefs.getBoolean(KEY_MARKER_SENT, false)) return;
++        // Desktop 0046: the marker is written at the moment the send is
++        // decided, before the ping goes out, so a failed or offline
++        // first send is never retried on a later launch.
++        prefs.edit().putBoolean(KEY_MARKER_SENT, true).commit();
++        Context appContext = activity.getApplicationContext();
++        new Thread(() -> sendPing(appContext)).start();
++    }
++
++    private static void sendPing(Context context) {
++        SharedPreferences prefs = prefs(context);
++        String endpoint = prefs.getString(KEY_ENDPOINT, null);
++        if (endpoint == null || !isValidEndpoint(endpoint)) return;
++        String distId = prefs.getString(KEY_DIST_ID, "");
++        int build = buildNumber(context);
++        long ts = System.currentTimeMillis() / 1000;
++        try {
++            JSONObject body = new JSONObject();
++            if (distId != null && !distId.isEmpty()) body.put("id", distId);
++            body.put("build", build);
++            body.put("ts", ts);
++            byte[] signingKey = loadSigningKey(context);
++            if (signingKey != null) {
++                String message =
++                        (distId == null ? "" : distId) + "." + build + "." + ts;
++                String signature = hmacSha256Hex(signingKey, message);
++                Arrays.fill(signingKey, (byte) 0);
++                if (signature != null) body.put("sig", signature);
++            }
++            body.put("os", "Android " + Build.VERSION.RELEASE);
++            String cpu = cpuModel();
++            if (!cpu.isEmpty()) body.put("cpu", cpu);
++            String mem = memoryDescription(context);
++            if (!mem.isEmpty()) body.put("mem", mem);
++            String pw = LumoStartupLock.unlockedKind();
++            if (pw != null) body.put("pw", pw);
++            postJson(endpoint, body.toString());
++        } catch (JSONException ignored) {
++            // Fire-and-forget, exactly like desktop: a payload that
++            // cannot be built simply never sends.
++        }
++    }
++
++    private static void postJson(String endpoint, String json) {
++        HttpURLConnection connection = null;
++        try {
++            connection = (HttpURLConnection) new URL(endpoint).openConnection();
++            connection.setRequestMethod("POST");
++            connection.setConnectTimeout(TIMEOUT_MS);
++            connection.setReadTimeout(TIMEOUT_MS);
++            connection.setDoOutput(true);
++            connection.setUseCaches(false);
++            connection.setRequestProperty("Content-Type", "application/json");
++            // No cookies are set or accepted; the request carries only
++            // the JSON body, like the desktop ping.
++            connection.setRequestProperty("User-Agent", "Lumo Android");
++            byte[] payload = json.getBytes(StandardCharsets.UTF_8);
++            connection.setFixedLengthStreamingMode(payload.length);
++            try (OutputStream out = connection.getOutputStream()) {
++                out.write(payload);
++            }
++            // The response is ignored by design; reading the code just
++            // completes the request.
++            connection.getResponseCode();
++        } catch (IOException ignored) {
++            // Silent by design: startup must never notice this feature.
++        } finally {
++            if (connection != null) connection.disconnect();
++        }
++    }
++
++    private static int buildNumber(Context context) {
++        try {
++            PackageInfo info =
++                    context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
++            return (int) info.getLongVersionCode();
++        } catch (Exception e) {
++            return 0;
++        }
++    }
++
++    private static String cpuModel() {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
++                && Build.SOC_MODEL != null
++                && !Build.SOC_MODEL.isEmpty()) {
++            return Build.SOC_MODEL;
++        }
++        return Build.HARDWARE == null ? "" : Build.HARDWARE;
++    }
++
++    private static String memoryDescription(Context context) {
++        ActivityManager manager =
++                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++        if (manager == null) return "";
++        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
++        manager.getMemoryInfo(info);
++        if (info.totalMem <= 0) return "";
++        long gib = (info.totalMem + (1L << 29)) / (1L << 30);
++        return gib + " GB";
++    }
++
++    private static @Nullable String hmacSha256Hex(byte[] key, String message) {
++        try {
++            Mac mac = Mac.getInstance("HmacSHA256");
++            mac.init(new SecretKeySpec(key, "HmacSHA256"));
++            byte[] digest = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
++            StringBuilder hex = new StringBuilder(digest.length * 2);
++            for (byte b : digest) {
++                hex.append(Character.forDigit((b >> 4) & 0xF, 16));
++                hex.append(Character.forDigit(b & 0xF, 16));
++            }
++            return hex.toString();
++        } catch (NoSuchAlgorithmException | InvalidKeyException e) {
++            return null;
++        }
++    }
++
++    private static boolean isValidEndpoint(String endpoint) {
++        try {
++            URL url = new URL(endpoint);
++            // HTTPS only, like desktop, and no embedded credentials:
++            // a userinfo URL would leak them to logs and proxies.
++            return "https".equals(url.getProtocol())
++                    && url.getHost() != null
++                    && !url.getHost().isEmpty()
++                    && url.getUserInfo() == null;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    private static @Nullable byte[] parseHexKey(String hex) {
++        String trimmed = hex.trim();
++        if (trimmed.isEmpty() || trimmed.length() % 2 != 0) return null;
++        byte[] bytes = new byte[trimmed.length() / 2];
++        for (int i = 0; i < bytes.length; i++) {
++            int high = Character.digit(trimmed.charAt(i * 2), 16);
++            int low = Character.digit(trimmed.charAt(i * 2 + 1), 16);
++            if (high < 0 || low < 0) return null;
++            bytes[i] = (byte) ((high << 4) | low);
++        }
++        return bytes;
++    }
++
++    // ------------------------------------------------------------------
++    // Signing key storage (AndroidKeyStore AES-GCM)
++    // ------------------------------------------------------------------
++
++    private static @Nullable SecretKey keystoreKey(boolean create) {
++        try {
++            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
++            keyStore.load(null);
++            if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
++                return (SecretKey) keyStore.getKey(KEYSTORE_ALIAS, null);
++            }
++            if (!create) return null;
++            KeyGenerator generator =
++                    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
++            generator.init(
++                    new KeyGenParameterSpec.Builder(
++                                    KEYSTORE_ALIAS,
++                                    KeyProperties.PURPOSE_ENCRYPT
++                                            | KeyProperties.PURPOSE_DECRYPT)
++                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                            .build());
++            return generator.generateKey();
++        } catch (KeyStoreException
++                | CertificateException
++                | IOException
++                | NoSuchAlgorithmException
++                | UnrecoverableKeyException
++                | NoSuchProviderException
++                | InvalidAlgorithmParameterException e) {
++            return null;
++        }
++    }
++
++    private static boolean storeSigningKey(Context context, byte[] keyBytes) {
++        SecretKey key = keystoreKey(true);
++        if (key == null) return false;
++        try {
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key);
++            byte[] iv = cipher.getIV();
++            byte[] ciphertext = cipher.doFinal(keyBytes);
++            String stored =
++                    Base64.encodeToString(iv, Base64.NO_WRAP)
++                            + ":"
++                            + Base64.encodeToString(ciphertext, Base64.NO_WRAP);
++            prefs(context).edit().putString(KEY_SIGNING_KEY_ENCRYPTED, stored).commit();
++            return true;
++        } catch (NoSuchAlgorithmException
++                | NoSuchPaddingException
++                | InvalidKeyException
++                | IllegalBlockSizeException
++                | BadPaddingException e) {
++            return false;
++        }
++    }
++
++    private static @Nullable byte[] loadSigningKey(Context context) {
++        String stored = prefs(context).getString(KEY_SIGNING_KEY_ENCRYPTED, null);
++        if (stored == null) return null;
++        SecretKey key = keystoreKey(false);
++        if (key == null) return null;
++        String[] parts = stored.split(":");
++        if (parts.length != 2) return null;
++        try {
++            byte[] iv = Base64.decode(parts[0], Base64.NO_WRAP);
++            byte[] ciphertext = Base64.decode(parts[1], Base64.NO_WRAP);
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
++            return cipher.doFinal(ciphertext);
++        } catch (IllegalArgumentException
++                | NoSuchAlgorithmException
++                | NoSuchPaddingException
++                | InvalidKeyException
++                | InvalidAlgorithmParameterException
++                | IllegalBlockSizeException
++                | BadPaddingException e) {
++            return null;
++        }
++    }
++
++    // ------------------------------------------------------------------
++    // Settings
++    // ------------------------------------------------------------------
++
++    /**
++     * Settings dialog behind the Privacy and security row. Everything is
++     * user-entered: the endpoint, the optional id, and the optional hex
++     * signing key. Enabling arms the one first-launch ping for the next
++     * cold start; the neutral button resets the sent marker.
++     */
++    public static void showSettingsDialog(Activity activity, Runnable onChanged) {
++        SharedPreferences prefs = prefs(activity);
++        LinearLayout layout = new LinearLayout(activity);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        int padding = (int) (24 * activity.getResources().getDisplayMetrics().density);
++        layout.setPadding(padding, padding / 2, padding, 0);
++
++        TextView message = new TextView(activity);
++        message.setText(R.string.lumo_launch_notify_settings_message);
++        layout.addView(message);
++
++        CheckBox enable = new CheckBox(activity);
++        enable.setText(R.string.lumo_launch_notify_enable);
++        enable.setChecked(prefs.getBoolean(KEY_ENABLED, false));
++        layout.addView(enable);
++
++        EditText endpointField = new EditText(activity);
++        endpointField.setHint(R.string.lumo_launch_notify_endpoint);
++        endpointField.setInputType(
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        endpointField.setSingleLine(true);
++        endpointField.setText(prefs.getString(KEY_ENDPOINT, ""));
++        layout.addView(endpointField);
++
++        EditText idField = new EditText(activity);
++        idField.setHint(R.string.lumo_launch_notify_id);
++        idField.setSingleLine(true);
++        idField.setText(prefs.getString(KEY_DIST_ID, ""));
++        layout.addView(idField);
++
++        boolean hasKey = prefs.getString(KEY_SIGNING_KEY_ENCRYPTED, null) != null;
++        EditText keyField = new EditText(activity);
++        keyField.setHint(
++                hasKey
++                        ? R.string.lumo_launch_notify_key_keep
++                        : R.string.lumo_launch_notify_key);
++        keyField.setInputType(
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        keyField.setSingleLine(true);
++        layout.addView(keyField);
++
++        CheckBox removeKey = new CheckBox(activity);
++        removeKey.setText(R.string.lumo_launch_notify_remove_key);
++        if (hasKey) layout.addView(removeKey);
++
++        TextView markerState = new TextView(activity);
++        markerState.setText(
++                prefs.getBoolean(KEY_MARKER_SENT, false)
++                        ? R.string.lumo_launch_notify_marker_sent
++                        : R.string.lumo_launch_notify_marker_armed);
++        layout.addView(markerState);
++
++        ScrollView scroll = new ScrollView(activity);
++        scroll.addView(layout);
++
++        AlertDialog dialog =
++                new AlertDialog.Builder(
++                                activity,
++                                R.style.ThemeOverlay_BrowserUI_AlertDialog_NoActionBar)
++                        .setTitle(R.string.lumo_launch_notify_title)
++                        .setView(scroll)
++                        .setPositiveButton(R.string.lumo_launch_notify_save, null)
++                        .setNeutralButton(R.string.lumo_launch_notify_reset_marker, null)
++                        .setNegativeButton(R.string.lumo_launch_notify_cancel, null)
++                        .create();
++        dialog.show();
++
++        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++                .setOnClickListener(
++                        v -> {
++                            String endpoint = endpointField.getText().toString().trim();
++                            String distId = idField.getText().toString().trim();
++                            String keyHex = keyField.getText().toString().trim();
++                            if (enable.isChecked() && !isValidEndpoint(endpoint)) {
++                                Toast.makeText(
++                                                activity,
++                                                R.string.lumo_launch_notify_endpoint_invalid,
++                                                Toast.LENGTH_LONG)
++                                        .show();
++                                return;
++                            }
++                            byte[] keyBytes = null;
++                            if (!keyHex.isEmpty()) {
++                                keyBytes = parseHexKey(keyHex);
++                                if (keyBytes == null) {
++                                    Toast.makeText(
++                                                    activity,
++                                                    R.string.lumo_launch_notify_key_invalid,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                    return;
++                                }
++                            }
++                            SharedPreferences.Editor editor =
++                                    prefs.edit()
++                                            .putBoolean(KEY_ENABLED, enable.isChecked())
++                                            .putString(KEY_ENDPOINT, endpoint)
++                                            .putString(KEY_DIST_ID, distId);
++                            if (removeKey.isChecked()) {
++                                editor.remove(KEY_SIGNING_KEY_ENCRYPTED);
++                            }
++                            editor.commit();
++                            if (keyBytes != null) {
++                                boolean stored = storeSigningKey(activity, keyBytes);
++                                Arrays.fill(keyBytes, (byte) 0);
++                                if (!stored) {
++                                    Toast.makeText(
++                                                    activity,
++                                                    R.string.lumo_launch_notify_key_error,
++                                                    Toast.LENGTH_LONG)
++                                            .show();
++                                    return;
++                                }
++                            }
++                            dialog.dismiss();
++                            onChanged.run();
++                        });
++        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
++                .setOnClickListener(
++                        v -> {
++                            prefs.edit().putBoolean(KEY_MARKER_SENT, false).commit();
++                            markerState.setText(R.string.lumo_launch_notify_marker_armed);
++                            Toast.makeText(
++                                            activity,
++                                            R.string.lumo_launch_notify_marker_reset_done,
++                                            Toast.LENGTH_LONG)
++                                    .show();
++                            onChanged.run();
++                        });
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java
+@@ -254,6 +254,16 @@
+                                                                                     .FLAG_SECURE);
+                                                         }
+                                                         dialog.dismiss();
++                                                        // Lumo (launch
++                                                        // notification,
++                                                        // desktop patch 0046
++                                                        // port): now that the
++                                                        // unlock kind is
++                                                        // known, the one
++                                                        // opt-in ping may go
++                                                        // out.
++                                                        LumoLaunchNotify.maybeNotify(
++                                                                activity);
+                                                     } else {
+                                                         onWrongPassword(
+                                                                 activity, dialog, errorView,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java b/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/privacy/settings/PrivacySettings.java
+@@ -39,6 +39,7 @@
+ import org.chromium.chrome.browser.enterprise.util.ManagedBrowserUtils;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthSettingSwitchPreference;
++import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
+ import org.chromium.chrome.browser.lumo.LumoStartupLock;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+@@ -108,6 +109,7 @@
+     @VisibleForTesting static final String PREF_THIRD_PARTY_COOKIES = "third_party_cookies";
+     private static final String PREF_CLOSE_TABS_ON_EXIT = "close_tabs_on_exit";
+     private static final String PREF_LUMO_STARTUP_LOCK = "lumo_startup_lock";
++    private static final String PREF_LUMO_LAUNCH_NOTIFY = "lumo_launch_notify";
+     private static final String PREF_ADVANCED_PROTECTION_INFO = "advanced_protection_info";
+     private static final int SECURE_CONNECTIONS_MESSAGE_ID =
+             R.string.settings_privacy_and_security_advanced_protection_secure_connections_bullet;
+@@ -195,6 +197,23 @@
+                             () ->
+                                     preference.setSummary(
+                                             LumoStartupLock.settingsSummaryRes(
++                                                    requireContext())));
++                    return true;
++                });
++
++        // Lumo (launch notification, desktop patch 0046 port): off by
++        // default, explicit opt-in, user-configured destination; the
++        // row opens the configuration dialog.
++        Preference lumoLaunchNotifyPreference = findPreference(PREF_LUMO_LAUNCH_NOTIFY);
++        lumoLaunchNotifyPreference.setSummary(
++                LumoLaunchNotify.settingsSummaryRes(requireContext()));
++        lumoLaunchNotifyPreference.setOnPreferenceClickListener(
++                preference -> {
++                    LumoLaunchNotify.showSettingsDialog(
++                            requireActivity(),
++                            () ->
++                                    preference.setSummary(
++                                            LumoLaunchNotify.settingsSummaryRes(
+                                                     requireContext())));
+                     return true;
+                 });
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -392,6 +392,63 @@
+       <message name="IDS_ALWAYS_INCOGNITO_SUMMARY" desc="Summary for the always-incognito settings toggle.">
+         Opens links in incognito tabs when you click on a link or open a new tab
+       </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_TITLE" desc="Lumo Android settings string.">
++        Launch notification
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_SUMMARY_OFF" desc="Lumo Android settings string.">
++        Off. Optionally send one notification to your own server on the first launch after enabling.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_SUMMARY_ON" desc="Lumo Android settings string.">
++        On. One notification is sent to your server on the first launch after enabling.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_SETTINGS_MESSAGE" desc="Lumo Android settings string.">
++        Off by default, and nothing is built in: you choose the destination. On the first launch after enabling, Lumo sends one HTTPS POST with the id, build number, time, an optional HMAC signature, the Android version, CPU model, memory size, and which startup-lock password unlocked (owner or friend, never the password). No browsing history or user data is sent, and it is never sent again unless you reset the marker below.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_ENABLE" desc="Lumo Android settings string.">
++        Enable launch notification
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_ENDPOINT" desc="Lumo Android settings string.">
++        HTTPS endpoint URL
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_ID" desc="Lumo Android settings string.">
++        Id (optional)
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY" desc="Lumo Android settings string.">
++        Signing key in hex (optional)
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_KEEP" desc="Lumo Android settings string.">
++        Signing key (leave empty to keep the saved key)
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_REMOVE_KEY" desc="Lumo Android settings string.">
++        Remove the saved signing key
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_MARKER_SENT" desc="Lumo Android settings string.">
++        The one notification has already been sent.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_MARKER_ARMED" desc="Lumo Android settings string.">
++        The notification will be sent on the next cold start.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_SAVE" desc="Lumo Android settings string.">
++        Save
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_CANCEL" desc="Lumo Android settings string.">
++        Cancel
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_RESET_MARKER" desc="Lumo Android settings string.">
++        Reset marker
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_MARKER_RESET_DONE" desc="Lumo Android settings string.">
++        Marker reset. The notification will be sent on the next cold start.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_ENDPOINT_INVALID" desc="Lumo Android settings string.">
++        Enter a valid HTTPS URL without embedded credentials.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_INVALID" desc="Lumo Android settings string.">
++        The signing key must be an even number of hex digits.
++      </message>
++      <message name="IDS_LUMO_LAUNCH_NOTIFY_KEY_ERROR" desc="Lumo Android settings string.">
++        Could not store the signing key securely. It was not saved.
++      </message>
+       <message name="IDS_LUMO_STARTUP_LOCK_TITLE" desc="Lumo Android settings string.">
+         Startup password lock
+       </message>
+diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+--- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
++++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
+@@ -2271,2 +2271,21 @@
+ <translation id="2980666110032551776">パスワードを保存できませんでした。ロックは変更されていません。</translation>
++<translation id="3980182201463012029">起動通知</translation>
++<translation id="6131337478128027051">オフ。有効化後の最初の起動時に、自分のサーバーへ通知を1回だけ送れます。</translation>
++<translation id="2399302296127293972">オン。有効化後の最初の起動時に、自分のサーバーへ通知を1回送ります。</translation>
++<translation id="4373195449598770609">既定ではオフで、送信先は組み込まれていません。送信先は自分で決めます。有効化後の最初の起動時に、ID・ビルド番号・時刻・任意の HMAC 署名・Android のバージョン・CPU・メモリ容量・どちらの起動時パスワードで解除したか（owner か friend か。パスワード自体は送りません）を HTTPS POST で1回だけ送ります。閲覧履歴やユーザーデータは送らず、下のマーカーをリセットしない限り二度と送りません。</translation>
++<translation id="1506502589556329679">起動通知を有効にする</translation>
++<translation id="183850334105828005">HTTPS エンドポイント URL</translation>
++<translation id="6927288687204911331">ID（任意）</translation>
++<translation id="2520053936128899080">署名キー（16進数、任意）</translation>
++<translation id="4082272661283962813">署名キー（空なら保存済みのキーを維持）</translation>
++<translation id="979005087325719619">保存済みの署名キーを削除</translation>
++<translation id="5024430098036284023">通知はすでに送信済みです。</translation>
++<translation id="8642442902997894712">次回のコールドスタート時に通知を送ります。</translation>
++<translation id="5317780077021120954">保存</translation>
++<translation id="7658239707568436148">キャンセル</translation>
++<translation id="850085700965670729">マーカーをリセット</translation>
++<translation id="7617257757134108710">マーカーをリセットしました。次回のコールドスタート時に通知を送ります。</translation>
++<translation id="4997723486391307118">認証情報を含まない正しい HTTPS URL を入力してください。</translation>
++<translation id="1907136528171148695">署名キーは偶数桁の16進数にしてください。</translation>
++<translation id="6024704550264206947">署名キーを安全に保存できませんでした。保存されていません。</translation>
+ </translationbundle>
