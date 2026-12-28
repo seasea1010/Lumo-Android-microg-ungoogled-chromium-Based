@@ -1,0 +1,69 @@
+subject: Preinstall uBlock Origin Scope (Android port of desktop 0026 remainder)
+
+Registers uBlock Origin Scope (gorhill, Chrome Web Store ID
+bbdpgcaljkaaigfcomhidmneffjjjfgp) with the store update URL, so
+the updater downloads it and keeps it updated, exactly like
+desktop. Follows the existing Android preinstall pattern: offered
+to existing profiles too, removable, and the offer stops once it
+has been seen installed so an uninstall is respected. The uBlock
+Origin deep-integration work is out of scope for this patch.
+---
+diff --git a/chrome/browser/extensions/preinstalled_extensions.cc b/chrome/browser/extensions/preinstalled_extensions.cc
+index ef87c86..ecc9767 100644
+--- a/chrome/browser/extensions/preinstalled_extensions.cc
++++ b/chrome/browser/extensions/preinstalled_extensions.cc
+@@ -124,6 +124,19 @@ constexpr char kGitHubJapaneseUpdateUrl[] =
+ // Lumo: the GitHub Japanese localization extension only makes sense
+ // with a Japanese UI, so it is offered only in ja locales. (The uBlock
+ // Origin offer above is locale-independent.)
++// Lumo: profile pref recording that uBlock Origin Scope (see
++// Provider::SetPrefs) has been installed at least once, so a later
++// user uninstall is respected (Android port of desktop patch 0026).
++constexpr char kUBoScopePreinstalledPref[] =
++    "lumo.ubo_scope_preinstalled";
++
++// uBlock Origin Scope, by Raymond Hill (gorhill), is published only
++// through the Chrome Web Store, under this store ID. It is registered
++// below with the store update URL instead of a bundled package, so
++// the extension updater downloads it from the store and keeps it
++// updated, exactly like desktop. Both extensions are GPLv3.
++constexpr char kUBoScopeExtensionId[] = "bbdpgcaljkaaigfcomhidmneffjjjfgp";
++
+ bool IsJapaneseLocale() {
+   return base::StartsWith(
+       extensions::ExtensionsBrowserClient::Get()->GetApplicationLocale(),
+@@ -139,6 +152,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+                                 kUnknown);
+   registry->RegisterBooleanPref(kUblockOriginDevPreinstalledPref, false);
+   registry->RegisterBooleanPref(kGitHubJapanesePreinstalledPref, false);
++  registry->RegisterBooleanPref(kUBoScopePreinstalledPref, false);
+ }
+ 
+ // static
+@@ -371,6 +385,26 @@ void Provider::SetPrefs(base::DictValue prefs) {
+     }
+   }
+ 
++  // Lumo: preinstall uBlock Origin Scope from the Chrome Web Store
++  // (Android port of desktop patch 0026). AddExtension registers only
++  // the store update URL, so the updater downloads the extension and
++  // keeps it updated from the store afterwards. Desktop seeds new
++  // profiles only; Android follows the existing preinstall pattern
++  // here (uBlock Origin / GitHub Japanese above) and offers it to
++  // existing profiles too, stopping once it has been seen installed
++  // so an uninstall is not undone on the next launch. It is a normal,
++  // removable standard extension.
++  if (!profile_->GetPrefs()->GetBoolean(kUBoScopePreinstalledPref)) {
++    if (extensions::ExtensionRegistry::Get(profile_)->GetExtensionById(
++            kUBoScopeExtensionId,
++            extensions::ExtensionRegistry::ENABLED |
++                extensions::ExtensionRegistry::DISABLED)) {
++      profile_->GetPrefs()->SetBoolean(kUBoScopePreinstalledPref, true);
++    } else {
++      AddExtension(kUBoScopeExtensionId, prefs);
++    }
++  }
++
+   ExternalProviderImpl::SetPrefs(std::move(prefs));
+ }
+ 
