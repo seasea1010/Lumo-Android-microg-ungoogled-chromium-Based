@@ -1,0 +1,81 @@
+subject: Add Lumo easter egg to the version page (desktop patch 0040)
+
+The desktop Thorium easter-egg pages do not exist on Android, so the egg
+lives on chrome://version instead: tap the logo seven times to reveal a
+message, keep tapping to cycle through them. Hidden by default and never
+shown on any public surface.
+Apply after lumo-version-page-android.patch (shared version files).
+---
+diff --git a/components/webui/version/resources/about_version.css b/components/webui/version/resources/about_version.css
+index 0474667..5a94be9 100644
+--- a/components/webui/version/resources/about_version.css
++++ b/components/webui/version/resources/about_version.css
+@@ -85,6 +85,18 @@ body {
+   margin-top: 6px;
+ }
+ 
++/* Lumo easter egg (desktop patch 0040, Android form): hidden until the
++   logo is tapped seven times. */
++#lumo_easter_egg {
++  border: 1px solid var(--primary-color);
++  border-radius: 8px;
++  font-size: 0.8em;
++  margin-top: 10px;
++  padding: 8px;
++  text-align: start;
++  word-break: break-word;
++}
++
+ #useragent {
+   font-family: monospace;
+ }
+diff --git a/components/webui/version/resources/about_version.html b/components/webui/version/resources/about_version.html
+index 6cb1caf..e48d1bc 100644
+--- a/components/webui/version/resources/about_version.html
++++ b/components/webui/version/resources/about_version.html
+@@ -56,6 +56,7 @@ about:version template page
+           <div>Lumo Android は Chromium をもとにしています。Chromium は BSD ライセンスで公開されているオープンソースソフトウェアで、そのライセンス条項と帰属表示はこのビルドにも保持されています。</div>
+           <div>uBlock Origin は、Raymond Hill（gorhill）氏と協力者による広範囲なコンテンツブロッカーで、Lumo に同梱されています。ライセンスは GNU General Public License v3（GPLv3）です。ソースコード：https://github.com/gorhill/uBlock</div>
+         </div>
++        <div id="lumo_easter_egg" hidden></div>
+       </div>
+       <table id="inner" cellpadding="0" cellspacing="0" border="0">
+         <tr><td class="label">$i18n{application_label}</td>
+diff --git a/components/webui/version/resources/about_version.ts b/components/webui/version/resources/about_version.ts
+index 105c2e2..f15eeff 100644
+--- a/components/webui/version/resources/about_version.ts
++++ b/components/webui/version/resources/about_version.ts
+@@ -219,6 +219,33 @@ function initialize() {
+ 
+   getRequiredElement('copy-active-variations-to-clipboard')
+       .addEventListener('click', copyActiveVariationsToClipboard);
++
++  setUpLumoEasterEgg();
++}
++
++/**
++ * Lumo easter egg (desktop patch 0040, Android form). The desktop egg
++ * pages do not exist on Android, so the egg lives here instead: tap the
++ * logo seven times to reveal it, then keep tapping to cycle messages.
++ * It is never shown on any public surface.
++ */
++function setUpLumoEasterEgg() {
++  const messages = [
++    '見つけたね。Lumo のイースターエッグだよ。',
++    'ロゴを7回タップする人、なかなかいないと思う。',
++    'このブラウザは、思いついたことを実現するために作られてるよ。',
++    'もう一回タップすると、最初に戻るよ。',
++  ];
++  let taps = 0;
++  getRequiredElement('logo').addEventListener('click', () => {
++    taps++;
++    if (taps < 7) {
++      return;
++    }
++    const egg = getRequiredElement('lumo_easter_egg');
++    egg.hidden = false;
++    egg.textContent = messages[(taps - 7) % messages.length];
++  });
+ }
+ 
+ document.addEventListener('DOMContentLoaded', initialize);
