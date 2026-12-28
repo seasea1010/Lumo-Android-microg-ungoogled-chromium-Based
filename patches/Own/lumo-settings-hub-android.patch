@@ -1,0 +1,454 @@
+subject: Add Lumo settings hub and UI font (Android port of desktop 0047)
+
+Native Android hub as the single Lumo entry below About on the
+main settings screen, gathering entry points to the existing
+Lumo screens instead of duplicating their controls: Lumo Labs,
+site access restriction, privacy (startup lock / launch
+notification), appearance (theme / sidebar / pure black), the
+extension-update notification switch (same profile pref as the
+main-screen switch), and internal pages (lumo://tools, monitor,
+extensions, version). UI font picker included: family stored in
+profile pref lumo.ui_font.family (desktop name, empty = platform
+default) and mirrored to ChromeSharedPreferences under the same
+key; ChromeBaseAppCompatActivity applies a matching theme
+overlay at creation, so toolbars, menus and settings change
+while web content fonts are untouched, matching desktop.
+Desktop enumerates every installed font family; Android offers
+the platform families that exist on every device. pref_names.h /
+browser_prefs.cc hunks are based on the tree after the Own
+site-block and extension-notify patches. The hub references
+LumoLabsSettings, LumoSiteBlockSettings and the
+lumo_ext_notify / lumo_site_block strings, so it lands after
+lumo-labs-android and the existing Own patches; the tools and
+monitor rows need lumo-tools-android / lumo-monitor-android to
+resolve.
+---
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index 097dccc..fee3f16 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -653,6 +653,7 @@ chrome_java_resources = [
+   "java/res/values/dimens.xml",
+   "java/res/values/drawables.xml",
+   "java/res/values/ids.xml",
++  "java/res/values/lumo_hub_arrays.xml",
+   "java/res/values/strings.xml",
+   "java/res/values/styles.xml",
+   "java/res/values/values.xml",
+@@ -672,6 +673,7 @@ chrome_java_resources = [
+   "java/res/xml/main_preferences.xml",
+   "java/res/xml/on_startup_preferences.xml",
+   "java/res/xml/personalize_google_services_preferences.xml",
++  "java/res/xml/lumo_hub_preferences.xml",
+   "java/res/xml/privacy_preferences.xml",
+   "java/res/xml/search_widget_info.xml",
+   "java/res/xml/settings_search_header_preference.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 76394eb..a1f14be 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1099,6 +1099,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/settings/MultiColumnSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/MultiColumnTitleUpdater.java",
+   "java/src/org/chromium/chrome/browser/settings/SelectionDecoration.java",
++  "java/src/org/chromium/chrome/browser/settings/LumoHubSettings.java",
+   "java/src/org/chromium/chrome/browser/settings/SettingsActivity.java",
+   "java/src/org/chromium/chrome/browser/settings/SettingsBreadcrumbUtil.java",
+   "java/src/org/chromium/chrome/browser/settings/SettingsCustomTabLauncherImpl.java",
+diff --git a/chrome/android/java/res/values/lumo_hub_arrays.xml b/chrome/android/java/res/values/lumo_hub_arrays.xml
+new file mode 100644
+index 0000000..26729bd
+--- /dev/null
++++ b/chrome/android/java/res/values/lumo_hub_arrays.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++<resources>
++    <string-array name="lumo_font_family_entries">
++        <item>既定のフォント</item>
++        <item>ゴシック体（sans-serif）</item>
++        <item>明朝体（serif）</item>
++        <item>等幅（monospace）</item>
++        <item>細身ゴシック（sans-serif-condensed）</item>
++        <item>ライトゴシック（sans-serif-light）</item>
++    </string-array>
++    <string-array name="lumo_font_family_values">
++        <item></item>
++        <item>sans-serif</item>
++        <item>serif</item>
++        <item>monospace</item>
++        <item>sans-serif-condensed</item>
++        <item>sans-serif-light</item>
++    </string-array>
++</resources>
+diff --git a/chrome/android/java/res/xml/lumo_hub_preferences.xml b/chrome/android/java/res/xml/lumo_hub_preferences.xml
+new file mode 100644
+index 0000000..d9a5c82
+--- /dev/null
++++ b/chrome/android/java/res/xml/lumo_hub_preferences.xml
+@@ -0,0 +1,68 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 seasea1010
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_hub_pages"
++        android:title="@string/lumo_hub_pages_title" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_hub_tools"
++        android:title="@string/lumo_hub_tools_title"
++        android:summary="@string/lumo_hub_tools_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_hub_monitor"
++        android:title="@string/lumo_hub_monitor_title"
++        android:summary="@string/lumo_hub_monitor_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_hub_extensions"
++        android:title="@string/lumo_hub_extensions_title"
++        android:summary="@string/lumo_hub_extensions_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="lumo_hub_version"
++        android:title="@string/lumo_hub_version_title"
++        android:summary="@string/lumo_hub_version_summary" />
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_hub_settings"
++        android:title="@string/lumo_hub_settings_title" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoLabsSettings"
++        android:key="lumo_hub_labs"
++        android:title="@string/lumo_labs_title"
++        android:summary="@string/lumo_labs_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoSiteBlockSettings"
++        android:key="lumo_hub_site_block"
++        android:title="@string/lumo_site_block_title"
++        android:summary="@string/lumo_site_block_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.privacy.settings.PrivacySettings"
++        android:key="lumo_hub_privacy"
++        android:title="@string/lumo_hub_privacy_title"
++        android:summary="@string/lumo_hub_privacy_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.appearance.settings.AppearanceSettingsFragment"
++        android:key="lumo_hub_appearance"
++        android:title="@string/lumo_hub_appearance_title"
++        android:summary="@string/lumo_hub_appearance_summary" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="lumo_hub_extension_notify"
++        android:title="@string/lumo_ext_notify_settings_title"
++        android:summary="@string/lumo_ext_notify_settings_summary"
++        android:persistent="false" />
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="lumo_hub_font"
++        android:title="@string/lumo_hub_font_title" />
++    <ListPreference
++        android:key="lumo_hub_font_family"
++        android:title="@string/lumo_hub_font_family_title"
++        android:summary="@string/lumo_hub_font_family_summary"
++        android:entries="@array/lumo_font_family_entries"
++        android:entryValues="@array/lumo_font_family_values"
++        android:persistent="false" />
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 17f7871..c5b0b38 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -125,5 +125,11 @@ found in the LICENSE file.
+         android:key="about_chrome"
+         android:order="31"
+         android:title="@string/prefs_about_chrome"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:fragment="org.chromium.chrome.browser.settings.LumoHubSettings"
++        android:key="lumo_hub"
++        android:order="32"
++        android:title="@string/lumo_hub_title"
++        android:summary="@string/lumo_hub_summary"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+index fcd9bb6..72cc443 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
+@@ -613,6 +613,33 @@ public class ChromeBaseAppCompatActivity extends AppCompatActivity
+             applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_DefaultFontFamilyThemeOverlay);
+         }
+ 
++        // Lumo UI font (Android port of desktop patch 0047): the family
++        // chosen on the Lumo settings hub, mirrored into shared
++        // preferences under the profile pref's name because overlays
++        // run before a profile exists. Empty keeps the platform
++        // default; web content fonts are never touched.
++        String lumoUiFont =
++                ChromeSharedPreferences.getInstance().readString("lumo.ui_font.family", "");
++        switch (lumoUiFont) {
++            case "sans-serif":
++                applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_LumoFontSansSerif);
++                break;
++            case "serif":
++                applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_LumoFontSerif);
++                break;
++            case "monospace":
++                applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_LumoFontMonospace);
++                break;
++            case "sans-serif-condensed":
++                applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_LumoFontCondensed);
++                break;
++            case "sans-serif-light":
++                applySingleThemeOverlay(R.style.ThemeOverlay_BrowserUI_LumoFontLight);
++                break;
++            default:
++                break;
++        }
++
+         if (EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled()
+                 || CommandLine.getInstance()
+                         .hasSwitch(ChromeSwitches.DISABLE_OPT_OUT_EDGE_TO_EDGE)) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoHubSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoHubSettings.java
+new file mode 100644
+index 0000000..23db9dd
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoHubSettings.java
+@@ -0,0 +1,98 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.settings;
++
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Bundle;
++import android.widget.Toast;
++
++import androidx.preference.ListPreference;
++import androidx.preference.Preference;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++import org.chromium.components.prefs.PrefService;
++import org.chromium.components.user_prefs.UserPrefs;
++
++/**
++ * Lumo settings hub (Android port of desktop patch 0047).
++ *
++ * <p>Desktop gathers Lumo settings on one chrome://settings page; Android gathers them here, as
++ * the single "Lumo" entry below About on the main settings screen. It is an entry-point hub over
++ * the existing Lumo screens rather than a second copy of their controls: Lumo Labs, site access
++ * restriction, privacy (startup lock and launch notification live there), appearance/theme
++ * (sidebar and pure-black switches live there), the extension-update notification switch (same
++ * profile pref as the main-screen switch), internal pages (tools, Monitor, extensions, version),
++ * and the UI font picker.
++ *
++ * <p>The font choice is stored in the profile pref {@code lumo.ui_font.family} (same name as
++ * desktop) and mirrored into ChromeSharedPreferences under the same key, because theme overlays
++ * are applied in ChromeBaseAppCompatActivity before a profile exists. Empty means the platform
++ * default. Web content fonts are never touched, matching desktop.
++ */
++@NullMarked
++public class LumoHubSettings extends ChromeBaseSettingsFragment {
++    static final String PREF_UI_FONT_FAMILY = "lumo.ui_font.family";
++    private static final String PREF_EXTENSION_NOTIFY = "lumo.extension_notify.enabled";
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        SettingsUtils.addPreferencesFromResource(this, R.xml.lumo_hub_preferences);
++        getActivity().setTitle(R.string.lumo_hub_title);
++
++        bindPage("lumo_hub_tools", "lumo://tools");
++        bindPage("lumo_hub_monitor", "lumo://monitor");
++        bindPage("lumo_hub_extensions", "lumo://extensions");
++        bindPage("lumo_hub_version", "lumo://version");
++
++        PrefService prefs = UserPrefs.get(getProfile());
++
++        ChromeSwitchPreference notify = findPreference("lumo_hub_extension_notify");
++        if (notify != null) {
++            notify.setChecked(prefs.getBoolean(PREF_EXTENSION_NOTIFY));
++            notify.setOnPreferenceChangeListener(
++                    (preference, newValue) -> {
++                        prefs.setBoolean(PREF_EXTENSION_NOTIFY, (Boolean) newValue);
++                        return true;
++                    });
++        }
++
++        ListPreference font = findPreference("lumo_hub_font_family");
++        if (font != null) {
++            font.setValue(prefs.getString(PREF_UI_FONT_FAMILY));
++            font.setOnPreferenceChangeListener(
++                    (preference, newValue) -> {
++                        String family = (String) newValue;
++                        prefs.setString(PREF_UI_FONT_FAMILY, family);
++                        ChromeSharedPreferences.getInstance()
++                                .writeString(PREF_UI_FONT_FAMILY, family);
++                        Toast.makeText(
++                                        requireContext(),
++                                        R.string.lumo_hub_font_applied,
++                                        Toast.LENGTH_LONG)
++                                .show();
++                        requireActivity().recreate();
++                        return true;
++                    });
++        }
++    }
++
++    private void bindPage(String key, String url) {
++        Preference preference = findPreference(key);
++        if (preference == null) return;
++        preference.setOnPreferenceClickListener(
++                clicked -> {
++                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
++                    intent.setPackage(requireContext().getPackageName());
++                    startActivity(intent);
++                    return true;
++                });
++    }
++}
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 732afda..493ae19 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2122,6 +2122,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   // patch 0063): on by default, same as desktop.
+   registry->RegisterBooleanPref(prefs::kLumoExtensionNotifyEnabled,
+                                 true);
++  // Lumo UI font (Android port of desktop patch 0047): empty is
++  // the platform default font.
++  registry->RegisterStringPref(prefs::kLumoUiFontFamily, std::string());
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 4a34df4..61784a2 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8465,6 +8465,67 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         Finishing shut down
+       </message>
+ 
++      <!-- Lumo settings hub (Android port of desktop patch 0047). -->
++      <message name="IDS_LUMO_HUB_TITLE" desc="Title of the Lumo settings hub screen.">
++        Lumo
++      </message>
++      <message name="IDS_LUMO_HUB_SUMMARY" desc="Summary of the Lumo entry on the main settings screen.">
++        Lumo の設定とページをまとめています
++      </message>
++      <message name="IDS_LUMO_HUB_PAGES_TITLE" desc="Heading of the internal-pages section on the Lumo hub.">
++        Lumo のページ
++      </message>
++      <message name="IDS_LUMO_HUB_TOOLS_TITLE" desc="Tools page entry on the Lumo hub.">
++        ツール集
++      </message>
++      <message name="IDS_LUMO_HUB_TOOLS_SUMMARY" desc="Description of the tools page entry.">
++        ブラウザの中で完結する小さなユーティリティ集です（lumo://tools）
++      </message>
++      <message name="IDS_LUMO_HUB_MONITOR_TITLE" desc="Monitor page entry on the Lumo hub.">
++        Lumo Monitor
++      </message>
++      <message name="IDS_LUMO_HUB_MONITOR_SUMMARY" desc="Description of the Monitor entry.">
++        バージョン、プロファイル、メモリ、Sync の状態などを表示します（lumo://monitor）
++      </message>
++      <message name="IDS_LUMO_HUB_EXTENSIONS_TITLE" desc="Extensions page entry on the Lumo hub.">
++        拡張機能
++      </message>
++      <message name="IDS_LUMO_HUB_EXTENSIONS_SUMMARY" desc="Description of the extensions entry.">
++        インストール済みの拡張機能を管理します（lumo://extensions）
++      </message>
++      <message name="IDS_LUMO_HUB_VERSION_TITLE" desc="Version page entry on the Lumo hub.">
++        バージョン情報
++      </message>
++      <message name="IDS_LUMO_HUB_VERSION_SUMMARY" desc="Description of the version entry.">
++        バージョンやビルド情報を表示します（lumo://version）
++      </message>
++      <message name="IDS_LUMO_HUB_SETTINGS_TITLE" desc="Heading of the settings section on the Lumo hub.">
++        Lumo の設定
++      </message>
++      <message name="IDS_LUMO_HUB_PRIVACY_TITLE" desc="Privacy entry on the Lumo hub (startup lock and launch notification live there).">
++        プライバシーとセキュリティ
++      </message>
++      <message name="IDS_LUMO_HUB_PRIVACY_SUMMARY" desc="Description of the privacy entry.">
++        起動時ロックと起動通知の設定もここにあります
++      </message>
++      <message name="IDS_LUMO_HUB_APPEARANCE_TITLE" desc="Appearance entry on the Lumo hub (theme, sidebar, pure black).">
++        デザイン
++      </message>
++      <message name="IDS_LUMO_HUB_APPEARANCE_SUMMARY" desc="Description of the appearance entry.">
++        テーマ、サイドバー、純黒テーマの設定もここにあります
++      </message>
++      <message name="IDS_LUMO_HUB_FONT_TITLE" desc="Heading of the font section on the Lumo hub.">
++        フォント
++      </message>
++      <message name="IDS_LUMO_HUB_FONT_FAMILY_TITLE" desc="Label for the UI font picker on the Lumo hub.">
++        UI フォント
++      </message>
++      <message name="IDS_LUMO_HUB_FONT_FAMILY_SUMMARY" desc="Description of the UI font picker.">
++        ツールバー、メニュー、設定画面などブラウザ全体の文字に使うフォントです。Web サイトの表示には影響しません。
++      </message>
++      <message name="IDS_LUMO_HUB_FONT_APPLIED" desc="Toast shown after choosing a UI font.">
++        フォントを変更しました。画面を再表示します。
++      </message>
+       <!-- Enterprise Signals Disclaimer strings -->
+       <message name="IDS_ENTERPRISE_SIGNALS_DISCLAIMER_TITLE" desc="Title of the enterprise signals disclaimer dialog.">
+         Your work secured on Chrome
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index f066a70..fa9a387 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -10,4 +10,12 @@ inline constexpr char kLumoSiteBlockDomains[] =
+ inline constexpr char kLumoExtensionNotifyEnabled[] =
+     "lumo.extension_notify.enabled";
+ 
++// Lumo UI font (Android port of desktop patch 0047): the font
++// family chosen on the Lumo settings hub, applied to the browser
++// UI (not web content) at activity creation. Empty means the
++// platform default font. Same pref name as desktop; the Java side
++// mirrors it into ChromeSharedPreferences under the same key
++// because theme overlays are applied before a profile exists.
++inline constexpr char kLumoUiFontFamily[] = "lumo.ui_font.family";
++
+ // An integer counting the number of download bubble partial view impressions.
+diff --git a/components/browser_ui/styles/android/java/res/values/themes.xml b/components/browser_ui/styles/android/java/res/values/themes.xml
+index 4ca5c7a..18dc6a8 100644
+--- a/components/browser_ui/styles/android/java/res/values/themes.xml
++++ b/components/browser_ui/styles/android/java/res/values/themes.xml
+@@ -64,4 +64,27 @@ found in the LICENSE file.
+         <item name="globalFilledTonalButtonTextColor">?attr/colorOnPrimaryContainer</item>
+         <item name="globalTextButtonTextColor">?attr/colorPrimary</item>
+     </style>
++    <!-- Lumo UI font overlays (Android port of desktop patch 0047).
++         Applied by ChromeBaseAppCompatActivity when the user picks a
++         family on the Lumo settings hub; web content is unaffected. -->
++    <style name="ThemeOverlay.BrowserUI.LumoFontSansSerif" parent="">
++        <item name="android:fontFamily">sans-serif</item>
++        <item name="fontFamily">sans-serif</item>
++    </style>
++    <style name="ThemeOverlay.BrowserUI.LumoFontSerif" parent="">
++        <item name="android:fontFamily">serif</item>
++        <item name="fontFamily">serif</item>
++    </style>
++    <style name="ThemeOverlay.BrowserUI.LumoFontMonospace" parent="">
++        <item name="android:fontFamily">monospace</item>
++        <item name="fontFamily">monospace</item>
++    </style>
++    <style name="ThemeOverlay.BrowserUI.LumoFontCondensed" parent="">
++        <item name="android:fontFamily">sans-serif-condensed</item>
++        <item name="fontFamily">sans-serif-condensed</item>
++    </style>
++    <style name="ThemeOverlay.BrowserUI.LumoFontLight" parent="">
++        <item name="android:fontFamily">sans-serif-light</item>
++        <item name="fontFamily">sans-serif-light</item>
++    </style>
+ </resources>
