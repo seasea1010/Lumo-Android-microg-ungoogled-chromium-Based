@@ -159,7 +159,7 @@ new file mode 100644
 index 0000000000000..7672316e43728
 --- /dev/null
 +++ b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/NativeImageDecoder.java
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,47 @@
 +// Copyright 2025 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -184,7 +184,20 @@ index 0000000000000..7672316e43728
 +            return null;
 +        }
 +
-+        Bitmap bitmap = BitmapFactory.decodeByteArray(imageData, 0, imageData.length);
++        // Profile icons are small; never decode a full-size (possibly huge,
++        // server-supplied) bitmap into memory.
++        BitmapFactory.Options bounds = new BitmapFactory.Options();
++        bounds.inJustDecodeBounds = true;
++        BitmapFactory.decodeByteArray(imageData, 0, imageData.length, bounds);
++        int sampleSize = 1;
++        while (bounds.outWidth / (sampleSize * 2) >= 512
++                && bounds.outHeight / (sampleSize * 2) >= 512) {
++            sampleSize *= 2;
++        }
++        BitmapFactory.Options options = new BitmapFactory.Options();
++        options.inSampleSize = sampleSize;
++        Bitmap bitmap =
++                BitmapFactory.decodeByteArray(imageData, 0, imageData.length, options);
 +
 +        if (bitmap == null) {
 +            Log.e(TAG, "✗ Failed to decode image");
