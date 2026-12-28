@@ -1,0 +1,616 @@
+subject: Add chrome://monitor page (Android port of desktop 0022)
+
+Desktop put Lumo Monitor inside the settings WebUI; Android has
+no settings WebUI, so this is a standalone internal page at
+chrome://monitor (lumo://monitor via the scheme alias) with a
+phone-width layout. Same snapshot as desktop where Android has
+the data: version, profile name/path, uptime, Sync state,
+enabled Lumo experiments, API key / OAuth presence (never the
+values), and Crashpad report count/latest time. Device memory
+(free/total) replaces the desktop per-process total. Dropped
+with reasons in the handler header: window/tab counts (no
+TabStripModel on Android), startup-lock row (Java SharedPreferences
+state), debugger row (Windows), debug milestone/log rows
+(desktop 0054 not ported yet). Resources ride in the lumo_tools
+grd from lumo-tools-android, so this patch lands after it and
+after lumo-labs-android (feature symbols), and needs no second
+grit id range.
+---
+diff --git a/chrome/browser/resources/lumo_tools/BUILD.gn b/chrome/browser/resources/lumo_tools/BUILD.gn
+index d60f1e2..1beba37 100644
+--- a/chrome/browser/resources/lumo_tools/BUILD.gn
++++ b/chrome/browser/resources/lumo_tools/BUILD.gn
+@@ -12,6 +12,9 @@ grit("resources") {
+   enable_input_discovery_for_gn_analyze = false
+   source = "$target_gen_dir/resources.grd"
+   inputs = [
++    "monitor.css",
++    "monitor.html",
++    "monitor.js",
+     "tools.css",
+     "tools.html",
+     "tools.js",
+@@ -30,6 +33,9 @@ generate_grd("build_grd") {
+   grd_prefix = "lumo_tools"
+   out_grd = "$target_gen_dir/resources.grd"
+   input_files = [
++    "monitor.css",
++    "monitor.html",
++    "monitor.js",
+     "tools.css",
+     "tools.html",
+     "tools.js",
+diff --git a/chrome/browser/resources/lumo_tools/monitor.css b/chrome/browser/resources/lumo_tools/monitor.css
+new file mode 100644
+index 0000000..5294e5b
+--- /dev/null
++++ b/chrome/browser/resources/lumo_tools/monitor.css
+@@ -0,0 +1,37 @@
++/* Lumo Monitor (Android port of desktop patch 0022): flat internal
++   page styling, phone-width first. */
++:root {
++  --bg: #fff; --fg: #202124; --muted: #5f6368; --border: #dadce0;
++  --panel: #f8f9fa; --accent: #1a73e8; --accent-fg: #fff;
++}
++@media (prefers-color-scheme: dark) {
++  :root {
++    --bg: #202124; --fg: #e8eaed; --muted: #9aa0a6; --border: #3c4043;
++    --panel: #292a2d; --accent: #8ab4f8; --accent-fg: #202124;
++  }
++}
++* { box-sizing: border-box; }
++body {
++  background: var(--bg); color: var(--fg);
++  font-family: system-ui, "Hiragino Kaku Gothic ProN", "Yu Gothic UI", sans-serif;
++  font-size: 15px; line-height: 1.5;
++  margin: 0 auto; max-width: 720px; padding: 20px 16px 48px;
++}
++h1 { font-size: 20px; font-weight: 500; margin: 0 0 4px; }
++.subtitle, .loading { color: var(--muted); margin: 0 0 16px; }
++.row {
++  border-top: 1px solid var(--border); padding: 10px 0;
++  overflow-wrap: anywhere;
++}
++.row .k { color: var(--muted); font-size: 13px; }
++.row .v { white-space: pre-wrap; }
++@media (min-width: 641px) {
++  .row { display: flex; gap: 16px; }
++  .row .k { flex: 0 0 220px; font-size: 15px; }
++  .row .v { flex: 1; min-width: 0; }
++}
++#refresh {
++  background: var(--accent); border: 1px solid var(--accent);
++  border-radius: 4px; color: var(--accent-fg); cursor: pointer;
++  font: inherit; margin-top: 16px; min-height: 44px; padding: 10px 20px;
++}
+diff --git a/chrome/browser/resources/lumo_tools/monitor.html b/chrome/browser/resources/lumo_tools/monitor.html
+new file mode 100644
+index 0000000..6894547
+--- /dev/null
++++ b/chrome/browser/resources/lumo_tools/monitor.html
+@@ -0,0 +1,18 @@
++<!doctype html>
++<html lang="ja">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Lumo Monitor</title>
++<link rel="stylesheet" href="monitor.css">
++</head>
++<body>
++<header>
++  <h1>Lumo Monitor</h1>
++  <p class="subtitle">ブラウザの状態を表示します。API キーなどの秘密の値は表示されません（入っているかどうかだけです）。</p>
++</header>
++<main id="rows"><p class="loading">読み込み中…</p></main>
++<button id="refresh" type="button">更新</button>
++<script src="monitor.js"></script>
++</body>
++</html>
+diff --git a/chrome/browser/resources/lumo_tools/monitor.js b/chrome/browser/resources/lumo_tools/monitor.js
+new file mode 100644
+index 0000000..95cda33
+--- /dev/null
++++ b/chrome/browser/resources/lumo_tools/monitor.js
+@@ -0,0 +1,88 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// chrome://monitor (Android port of Lumo desktop patch 0022).
++// The browser side pushes one snapshot object through
++// lumoMonitor.onInfo(); the DOM is built with createElement and
++// textContent only (Trusted Types), like the tools page.
++'use strict';
++
++function fmtBytes(n) {
++  if (!n) {
++    return '不明';
++  }
++  const units = ['B', 'KB', 'MB', 'GB'];
++  let v = n;
++  let i = 0;
++  while (v >= 1024 && i < units.length - 1) {
++    v /= 1024;
++    i++;
++  }
++  return v.toFixed(i ? 1 : 0) + ' ' + units[i];
++}
++
++function fmtUptime(sec) {
++  sec = Math.floor(sec || 0);
++  const h = Math.floor(sec / 3600);
++  const m = Math.floor((sec % 3600) / 60);
++  const s = sec % 60;
++  if (h) {
++    return h + ' 時間 ' + m + ' 分 ' + s + ' 秒';
++  }
++  if (m) {
++    return m + ' 分 ' + s + ' 秒';
++  }
++  return s + ' 秒';
++}
++
++function row(parent, label, value) {
++  const r = document.createElement('div');
++  r.className = 'row';
++  const k = document.createElement('div');
++  k.className = 'k';
++  k.textContent = label;
++  const v = document.createElement('div');
++  v.className = 'v';
++  v.textContent = value;
++  r.appendChild(k);
++  r.appendChild(v);
++  parent.appendChild(r);
++}
++
++window.lumoMonitor = {
++  onInfo(info) {
++    const main = document.getElementById('rows');
++    main.textContent = '';
++    row(main, 'バージョン', info.version);
++    row(main, 'プラットフォーム', 'Android');
++    row(main, 'プロファイル名', info.profileName || '(なし)');
++    row(main, 'プロファイルの保存先', info.profilePath);
++    row(main, '起動してからの時間', fmtUptime(info.uptimeSeconds));
++    row(main, '端末メモリ（空き / 全体）',
++        fmtBytes(info.availableMemoryBytes) + ' / ' +
++            fmtBytes(info.totalMemoryBytes));
++    row(main, 'Sync の状態',
++        !info.syncSignedIn ? '未ログイン' :
++        info.syncActive ? '同期中 (' + info.syncTransportState + ')' :
++                          'ログイン済み (' + info.syncTransportState + ')');
++    row(main, '有効な Lumo 実験',
++        info.enabledFeatures.length ? info.enabledFeatures.join(', ') :
++                                      'なし');
++    row(main, 'Google API キー',
++        info.apiKeyConfigured ? '入っています' : '入っていません');
++    row(main, 'OAuth クライアント',
++        info.oauthClientConfigured ? '入っています' : '入っていません');
++    row(main, '最近のクラッシュ',
++        info.crashReportCount ?
++            info.crashReportCount + ' 件（最新: ' +
++                new Date(info.latestCrashTimeMs).toLocaleString('ja-JP') +
++                '）' :
++            'なし');
++  },
++};
++
++document.getElementById('refresh').addEventListener('click', () => {
++  chrome.send('getLumoMonitorInfo');
++});
++chrome.send('getLumoMonitorInfo');
+diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
+index a52381f..9051407 100644
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -75,6 +75,7 @@ source_set("configs") {
+     "//chrome/browser/ui/webui/interstitials",
+     "//chrome/browser/ui/webui/local_state",
+     "//chrome/browser/ui/webui/location_internals",
++    "//chrome/browser/ui/webui/lumo_monitor",
+     "//chrome/browser/ui/webui/lumo_tools",
+     "//chrome/browser/ui/webui/management",
+     "//chrome/browser/ui/webui/media",
+diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+index 555a7b1..5c410ea 100644
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -38,6 +38,7 @@
+ #include "chrome/browser/ui/webui/interstitials/interstitial_ui.h"
+ #include "chrome/browser/ui/webui/local_state/local_state_ui.h"
+ #include "chrome/browser/ui/webui/location_internals/location_internals_ui.h"
++#include "chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.h"
+ #include "chrome/browser/ui/webui/lumo_tools/lumo_tools_ui.h"
+ #include "chrome/browser/ui/webui/management/management_ui.h"
+ #include "chrome/browser/ui/webui/media/media_engagement_ui.h"
+@@ -309,6 +310,7 @@ void RegisterChromeWebUIConfigs() {
+   map.AddWebUIConfig(std::make_unique<InterstitialUIConfig>());
+   map.AddWebUIConfig(std::make_unique<LocalStateUIConfig>());
+   map.AddWebUIConfig(std::make_unique<LocationInternalsUIConfig>());
++  map.AddWebUIConfig(std::make_unique<LumoMonitorUIConfig>());
+   map.AddWebUIConfig(std::make_unique<LumoToolsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<ManagementUIConfig>());
+   map.AddWebUIConfig(std::make_unique<MediaEngagementUIConfig>());
+diff --git a/chrome/browser/ui/webui/lumo_monitor/BUILD.gn b/chrome/browser/ui/webui/lumo_monitor/BUILD.gn
+new file mode 100644
+index 0000000..91b25fe
+--- /dev/null
++++ b/chrome/browser/ui/webui/lumo_monitor/BUILD.gn
+@@ -0,0 +1,29 @@
++# Copyright 2026 seasea1010
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++source_set("lumo_monitor") {
++  sources = [
++    "lumo_monitor_handler.cc",
++    "lumo_monitor_handler.h",
++    "lumo_monitor_ui.cc",
++    "lumo_monitor_ui.h",
++  ]
++  public_deps = [
++    "//chrome/common",
++    "//content/public/browser",
++  ]
++  deps = [
++    "//base",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/resources/lumo_tools:resources",
++    "//chrome/browser/signin",
++    "//chrome/browser/sync",
++    "//chrome/browser/ui",
++    "//components/signin/public/identity_manager",
++    "//components/sync/service",
++    "//components/version_info",
++    "//google_apis",
++    "//ui/webui",
++  ]
++}
+diff --git a/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.cc b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.cc
+new file mode 100644
+index 0000000..2cdf87f
+--- /dev/null
++++ b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.cc
+@@ -0,0 +1,188 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.h"
++
++#include <string>
++#include <utility>
++
++#include "base/feature_list.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/notreached.h"
++#include "base/path_service.h"
++#include "base/process/process.h"
++#include "base/system/sys_info.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/signin/identity_manager_factory.h"
++#include "chrome/browser/sync/sync_service_factory.h"
++#include "chrome/browser/ui/ui_features.h"
++#include "chrome/common/chrome_paths.h"
++#include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/sync/service/sync_service.h"
++#include "components/version_info/version_info.h"
++#include "content/public/browser/web_ui.h"
++#include "google_apis/google_api_keys.h"
++
++namespace {
++
++const char* TransportStateToString(
++    syncer::SyncService::TransportState state) {
++  using TransportState = syncer::SyncService::TransportState;
++  switch (state) {
++    case TransportState::DISABLED:
++      return "DISABLED";
++    case TransportState::PAUSED:
++      return "PAUSED";
++    case TransportState::START_DEFERRED:
++      return "START_DEFERRED";
++    case TransportState::INITIALIZING:
++      return "INITIALIZING";
++    case TransportState::PENDING_DESIRED_CONFIGURATION:
++      return "PENDING_DESIRED_CONFIGURATION";
++    case TransportState::CONFIGURING:
++      return "CONFIGURING";
++    case TransportState::ACTIVE:
++      return "ACTIVE";
++  }
++  NOTREACHED();
++  return "UNKNOWN";
++}
++
++void AppendFeatureIfEnabled(base::ListValue* list,
++                            const base::Feature& feature) {
++  if (base::FeatureList::IsEnabled(feature)) {
++    list->Append(feature.name);
++  }
++}
++
++}  // namespace
++
++LumoMonitorHandler::LumoMonitorHandler(Profile* profile)
++    : profile_(profile) {}
++
++LumoMonitorHandler::~LumoMonitorHandler() = default;
++
++void LumoMonitorHandler::RegisterMessages() {
++  web_ui()->RegisterMessageCallback(
++      "getLumoMonitorInfo",
++      base::BindRepeating(&LumoMonitorHandler::HandleGetLumoMonitorInfo,
++                          base::Unretained(this)));
++}
++
++void LumoMonitorHandler::OnJavascriptAllowed() {}
++
++void LumoMonitorHandler::OnJavascriptDisallowed() {
++  request_in_flight_ = false;
++  weak_ptr_factory_.InvalidateWeakPtrs();
++}
++
++// static
++LumoMonitorHandler::CrashReportSummary LumoMonitorHandler::ScanCrashReports(
++    const base::FilePath& user_data_dir) {
++  CrashReportSummary summary;
++  const base::FilePath crashpad_dir =
++      user_data_dir.Append(FILE_PATH_LITERAL("Crashpad"));
++  for (const char* subdir : {"reports", "pending"}) {
++    base::FileEnumerator enumerator(
++        crashpad_dir.Append(base::FilePath::FromUTF8Unsafe(subdir)),
++        false, base::FileEnumerator::FILES, FILE_PATH_LITERAL("*.dmp"));
++    for (base::FilePath path = enumerator.Next(); !path.empty();
++         path = enumerator.Next()) {
++      ++summary.count;
++      const double modified_ms = enumerator.GetInfo()
++                                     .GetLastModifiedTime()
++                                     .InMillisecondsFSinceUnixEpoch();
++      if (modified_ms > summary.latest_time_ms) {
++        summary.latest_time_ms = modified_ms;
++      }
++    }
++  }
++  return summary;
++}
++
++void LumoMonitorHandler::HandleGetLumoMonitorInfo(
++    const base::ListValue& args) {
++  AllowJavascript();
++  if (request_in_flight_) {
++    return;
++  }
++  request_in_flight_ = true;
++  base::FilePath user_data_dir;
++  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&LumoMonitorHandler::ScanCrashReports, user_data_dir),
++      base::BindOnce(&LumoMonitorHandler::OnCrashReportSummary,
++                     weak_ptr_factory_.GetWeakPtr()));
++}
++
++void LumoMonitorHandler::OnCrashReportSummary(CrashReportSummary summary) {
++  request_in_flight_ = false;
++  base::DictValue info;
++  info.Set("version", std::string(version_info::GetVersionNumber()));
++  info.Set("profileName", profile_->GetProfileUserName());
++  info.Set("profilePath", profile_->GetPath().AsUTF8Unsafe());
++  const base::TimeDelta uptime =
++      base::Time::Now() - base::Process::Current().CreationTime();
++  info.Set("uptimeSeconds", static_cast<double>(uptime.InSeconds()));
++  info.Set("totalMemoryBytes",
++           static_cast<double>(base::SysInfo::AmountOfPhysicalMemory()));
++  info.Set("availableMemoryBytes",
++           static_cast<double>(
++               base::SysInfo::AmountOfAvailablePhysicalMemory()));
++
++  signin::IdentityManager* identity_manager =
++      IdentityManagerFactory::GetForProfile(profile_);
++  info.Set("syncSignedIn",
++           identity_manager &&
++               identity_manager->HasPrimaryAccount(
++                   signin::ConsentLevel::kSignin));
++  syncer::SyncService* sync_service =
++      SyncServiceFactory::IsSyncAllowed(profile_)
++          ? SyncServiceFactory::GetForProfile(profile_)
++          : nullptr;
++  const syncer::SyncService::TransportState transport_state =
++      sync_service ? sync_service->GetTransportState()
++                   : syncer::SyncService::TransportState::DISABLED;
++  info.Set("syncTransportState", TransportStateToString(transport_state));
++  info.Set("syncActive",
++           sync_service && sync_service->IsSyncFeatureActive() &&
++               transport_state ==
++                   syncer::SyncService::TransportState::ACTIVE);
++
++  // Keep in step with the Lumo Labs features (desktop patch 0011
++  // port); this patch must land after lumo-labs-android.
++  base::ListValue enabled_features;
++  AppendFeatureIfEnabled(&enabled_features, features::kLumoGlicMenu);
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoHoverCardMemoryUsage);
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoDarkModeSchedule);
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoTrackingProtectionStrict);
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoFullPageScreenshot);
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoTabGroupSessionSave);
++  info.Set("enabledFeatures", std::move(enabled_features));
++
++  // Presence only: values are never read into the result.
++  info.Set("apiKeyConfigured", !google_apis::GetAPIKey().empty());
++  info.Set("oauthClientConfigured",
++           !google_apis::GetOAuth2ClientID(google_apis::CLIENT_MAIN)
++                .empty() &&
++               !google_apis::GetOAuth2ClientSecret(
++                    google_apis::CLIENT_MAIN)
++                    .empty());
++
++  info.Set("crashReportCount", summary.count);
++  info.Set("latestCrashTimeMs", summary.latest_time_ms);
++
++  web_ui()->CallJavascriptFunctionUnsafe("lumoMonitor.onInfo",
++                                         base::Value(std::move(info)));
++}
+diff --git a/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.h b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.h
+new file mode 100644
+index 0000000..fbae9b5
+--- /dev/null
++++ b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.h
+@@ -0,0 +1,53 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_LUMO_MONITOR_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_HANDLER_H_
++
++#include "base/files/file_path.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/values.h"
++#include "content/public/browser/web_ui_message_handler.h"
++
++class Profile;
++
++// Message handler for chrome://monitor (Android port of Lumo
++// desktop patch 0022). Answers "getLumoMonitorInfo" by pushing one
++// snapshot to lumoMonitor.onInfo(): version, profile, uptime,
++// device memory, Sync state, enabled Lumo experiments, API key /
++// OAuth client presence (never the values), and recent crash
++// reports. Desktop-only rows are dropped on Android: window/tab
++// counts (no TabStripModel), the startup-lock and debugger rows
++// (Java-side state / Windows debugger), and the debug milestone
++// log (desktop patch 0054 has no Android counterpart yet).
++class LumoMonitorHandler : public content::WebUIMessageHandler {
++ public:
++  explicit LumoMonitorHandler(Profile* profile);
++  LumoMonitorHandler(const LumoMonitorHandler&) = delete;
++  LumoMonitorHandler& operator=(const LumoMonitorHandler&) = delete;
++  ~LumoMonitorHandler() override;
++
++  // content::WebUIMessageHandler:
++  void RegisterMessages() override;
++  void OnJavascriptAllowed() override;
++  void OnJavascriptDisallowed() override;
++
++ private:
++  struct CrashReportSummary {
++    int count = 0;
++    double latest_time_ms = 0;
++  };
++
++  static CrashReportSummary ScanCrashReports(
++      const base::FilePath& user_data_dir);
++  void HandleGetLumoMonitorInfo(const base::ListValue& args);
++  void OnCrashReportSummary(CrashReportSummary summary);
++
++  const raw_ptr<Profile> profile_;
++  bool request_in_flight_ = false;
++  base::WeakPtrFactory<LumoMonitorHandler> weak_ptr_factory_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_LUMO_MONITOR_HANDLER_H_
+diff --git a/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.cc b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.cc
+new file mode 100644
+index 0000000..2718962
+--- /dev/null
++++ b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.cc
+@@ -0,0 +1,33 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.h"
++
++#include <memory>
++
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/webui/lumo_monitor/lumo_monitor_handler.h"
++#include "chrome/grit/lumo_tools_resources.h"
++#include "chrome/grit/lumo_tools_resources_map.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_ui.h"
++#include "content/public/browser/web_ui_data_source.h"
++#include "ui/webui/webui_util.h"
++
++LumoMonitorUI::LumoMonitorUI(content::WebUI* web_ui)
++    : content::WebUIController(web_ui) {
++  content::BrowserContext* context =
++      web_ui->GetWebContents()->GetBrowserContext();
++  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
++      context, chrome::kChromeUIMonitorHost);
++  // Monitor resources ride in the lumo_tools grd (same grit id
++  // range) so no second resource id allocation is needed.
++  webui::SetupWebUIDataSource(source, kLumoToolsResources,
++                              IDR_LUMO_TOOLS_MONITOR_HTML);
++  web_ui->AddMessageHandler(
++      std::make_unique<LumoMonitorHandler>(Profile::FromBrowserContext(context)));
++}
++
++LumoMonitorUI::~LumoMonitorUI() = default;
+diff --git a/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.h b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.h
+new file mode 100644
+index 0000000..4174538
+--- /dev/null
++++ b/chrome/browser/ui/webui/lumo_monitor/lumo_monitor_ui.h
+@@ -0,0 +1,34 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_LUMO_MONITOR_UI_H_
++#define CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_LUMO_MONITOR_UI_H_
++
++#include "chrome/common/webui_url_constants.h"
++#include "content/public/browser/web_ui_controller.h"
++#include "content/public/browser/webui_config.h"
++#include "content/public/common/url_constants.h"
++
++class LumoMonitorUI;
++
++class LumoMonitorUIConfig : public content::DefaultWebUIConfig<LumoMonitorUI> {
++ public:
++  LumoMonitorUIConfig()
++      : DefaultWebUIConfig(content::kChromeUIScheme,
++                           chrome::kChromeUIMonitorHost) {}
++};
++
++// The WebUI for chrome://monitor (Android port of Lumo desktop
++// patch 0022), also reachable as lumo://monitor through the scheme
++// alias. Desktop put this page inside chrome://settings; Android
++// has no settings WebUI, so it is a standalone internal page with
++// the same snapshot fields that exist on Android (see the handler
++// for the desktop-only rows that are dropped and why).
++class LumoMonitorUI : public content::WebUIController {
++ public:
++  explicit LumoMonitorUI(content::WebUI* web_ui);
++  ~LumoMonitorUI() override;
++};
++
++#endif  // CHROME_BROWSER_UI_WEBUI_LUMO_MONITOR_LUMO_MONITOR_UI_H_
+diff --git a/chrome/common/webui_url_constants.h b/chrome/common/webui_url_constants.h
+index 49f0430..99baf11 100644
+--- a/chrome/common/webui_url_constants.h
++++ b/chrome/common/webui_url_constants.h
+@@ -345,6 +345,9 @@ inline constexpr char kChromeUITopChromeDomain[] = "top-chrome";
+ // as lumo://tools.
+ inline constexpr char kChromeUIToolsHost[] = "tools";
+ inline constexpr char kChromeUIToolsURL[] = "chrome://tools/";
++// Lumo Monitor page (Android port of desktop patch 0022).
++inline constexpr char kChromeUIMonitorHost[] = "monitor";
++inline constexpr char kChromeUIMonitorURL[] = "chrome://monitor/";
+ inline constexpr char kChromeUITranslateInternalsHost[] = "translate-internals";
+ inline constexpr char kChromeUIUntrustedComposeHost[] = "compose";
+ inline constexpr char kChromeUIUntrustedComposeUrl[] =
