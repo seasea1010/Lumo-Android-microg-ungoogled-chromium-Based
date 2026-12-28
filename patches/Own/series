@@ -35,3 +35,10 @@ lumo-sidebar-android.patch
 lumo-tracking-protection-strict-defaults.patch
 lumo-safe-browsing-privacy-default.patch
 devtools-default-language-ja.patch
+fix-upstream-android-permissions-intents.patch
+fix-upstream-android-ime.patch
+fix-upstream-android-settings-sync.patch
+fix-upstream-android-download-media.patch
+fix-upstream-android-toolbar.patch
+fix-upstream-android-webui-narrow.patch
+fix-upstream-android-strings.patch
