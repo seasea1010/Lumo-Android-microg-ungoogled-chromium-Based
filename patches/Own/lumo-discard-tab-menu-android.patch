@@ -1,0 +1,91 @@
+subject: Add discard-tab menu item (Android port of desktop 0042)
+
+App-menu item that discards the current tab without closing it,
+the manual form of memory saver. Selection moves to a neighbouring
+tab first, like desktop; with a single tab (or a pinned/loading/
+native tab) it reports that discarding is unavailable instead of
+doing nothing silently. Builds on the memory saver patch's
+discard helpers, so it follows it in the series.
+---
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index 5255b94..aa3322a 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -238,6 +238,7 @@ found in the LICENSE file.
+     <item type="id" name="lumo_save_tab_groups_menu_id" />
+     <item type="id" name="lumo_restore_tab_groups_menu_id" />
+     <item type="id" name="lumo_export_tab_groups_menu_id" />
++    <item type="id" name="lumo_discard_tab_menu_id" />
+     <item type="id" name="duplicate_tab_menu_id" />
+     <item type="id" name="enable_price_tracking_menu_id" />
+     <item type="id" name="exit_id" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index f00bb80..f276954 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -4921,6 +4921,18 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+             org.chromium.chrome.browser.lumo.LumoTabGroupSession.export(
+                     this, getCurrentTabModel());
+             RecordUserAction.record("MobileMenuLumoExportTabGroups");
++        } else if (id == R.id.lumo_discard_tab_menu_id) {
++            boolean discarded =
++                    org.chromium.chrome.browser.lumo.LumoMemorySaver.discardCurrentTab(
++                            getCurrentTabModel());
++            android.widget.Toast.makeText(
++                            this,
++                            discarded
++                                    ? R.string.lumo_discard_tab_done
++                                    : R.string.lumo_discard_tab_unavailable,
++                            android.widget.Toast.LENGTH_SHORT)
++                    .show();
++            RecordUserAction.record("MobileMenuLumoDiscardTab");
+         } else if (id == R.id.exit_id) {
+             ApplicationLifetime.terminate(false);
+         } else if (id == R.id.close_all_tabs_menu_id) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index f8fb1c4..bb4d95c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -438,6 +438,10 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                     R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
+             modelList.add(buildLumoTabGroupItem(
+                     R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
++            // Lumo: discard the current tab without closing it (desktop
++            // patch 0042), the manual form of memory saver.
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_discard_tab_menu_id, R.string.lumo_discard_tab));
+             // Lumo: restore-closed-tab button (desktop patch 0034), shown
+             // only when its settings switch is on (default off).
+             if (org.chromium.chrome.browser.lumo.LumoFeaturePrefs
+@@ -701,6 +705,10 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                     R.id.lumo_restore_tab_groups_menu_id, R.string.lumo_restore_tab_groups));
+             modelList.add(buildLumoTabGroupItem(
+                     R.id.lumo_export_tab_groups_menu_id, R.string.lumo_tab_groups_export));
++            // Lumo: discard the current tab without closing it (desktop
++            // patch 0042), the manual form of memory saver.
++            modelList.add(buildLumoTabGroupItem(
++                    R.id.lumo_discard_tab_menu_id, R.string.lumo_discard_tab));
+             // Lumo: restore-closed-tab button (desktop patch 0034), shown
+             // only when its settings switch is on (default off).
+             if (org.chromium.chrome.browser.lumo.LumoFeaturePrefs
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index 37122ac..e46ce60 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8973,6 +8973,16 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Chrome d
+         マウスやスタイラスで合わせたタブに、狭い場合でも閉じるボタン（×）を表示します。既定で有効です
+       </message>
+ 
++      <message name="IDS_LUMO_DISCARD_TAB" desc="App menu item that discards the current tab without closing it (Android port of desktop patch 0042).">
++        タブを閉じずに非アクティブ化
++      </message>
++      <message name="IDS_LUMO_DISCARD_TAB_DONE" desc="Shown after discarding the current tab.">
++        タブを非アクティブ化しました。戻ると再読み込みされます
++      </message>
++      <message name="IDS_LUMO_DISCARD_TAB_UNAVAILABLE" desc="Shown when the current tab cannot be discarded.">
++        このタブは非アクティブ化できません
++      </message>
++
+       <!-- Loading modal dialog strings -->
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
