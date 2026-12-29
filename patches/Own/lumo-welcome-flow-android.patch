@@ -52,15 +52,15 @@ diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeBaseAppCompatActivity.java
-@@ -57,6 +57,7 @@
+@@ -63,6 +63,7 @@
  import org.chromium.chrome.browser.language.GlobalAppLocaleController;
  import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
  import org.chromium.chrome.browser.lumo.LumoStartupLock;
 +import org.chromium.chrome.browser.lumo.LumoWelcome;
  import org.chromium.chrome.browser.night_mode.GlobalNightModeStateProviderHolder;
+ import org.chromium.chrome.browser.night_mode.LumoDarkModeSchedule;
  import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
- import org.chromium.chrome.browser.night_mode.NightModeUtils;
-@@ -291,6 +292,10 @@
+@@ -371,6 +372,10 @@
          // opt-in, user-configured destination, first launch only.
          // No-op while locked; the unlock path calls it again.
          LumoLaunchNotify.maybeNotify(this);
@@ -1419,9 +1419,9 @@ diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chro
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
 @@ -8317,6 +8317,150 @@
-       <message name="IDS_LUMO_EXT_NOTIFY_CHANNEL_NAME" desc="Name of the Android notification channel for extension update notifications (Lumo patch 0063).">
-       拡張機能の更新
-     </message>
+       <message name="IDS_LOADING_MODAL_DIALOG_CONTENT_DESCRIPTION" desc="Accessibility content description for the fullscreen loading modal dialog.">
+         Loading…
+       </message>
 +    <message name="IDS_LUMO_WELCOME_TITLE" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
 +      Welcome to Lumo
 +    </message>
@@ -1566,13 +1566,13 @@ diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chro
 +    <message name="IDS_LUMO_WELCOME_DONE_BODY" desc="Lumo Android welcome flow string (desktop patches 0010/0025 port).">
 +      Everything you chose here can be changed later in Settings. Welcome to Lumo.
 +    </message>
-   </messages>
+     </messages>
    </release>
  </grit>
 diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 --- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 +++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
-@@ -2290,2 +2290,50 @@
+@@ -2314,2 +2314,50 @@
  <translation id="8129266367131301611">プロキシ設定</translation>
 +<translation id="7599456023641161001">Lumo へようこそ</translation>
 +<translation id="6568054412732790133">Lumo は Chromium をベースにしたブラウザです。いつものブラウザと同じ感覚で、そのまま使い始められます。</translation>
