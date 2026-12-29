@@ -23,15 +23,15 @@ diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java
 index d8b2e02..6af75d8 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -36,6 +36,8 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/KeyboardShortcuts.java",
+@@ -37,6 +37,8 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
    "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
-   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoFeaturePrefs.java",
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index c68663e..438641b 100644
 --- a/chrome/android/java/AndroidManifest.xml
@@ -75,11 +75,11 @@ index 31c5bca..a15ac04 100644
 +import org.chromium.chrome.browser.lumo.LumoEmbed;
  import org.chromium.chrome.browser.lumo.LumoLaunchNotify;
  import org.chromium.chrome.browser.lumo.LumoStartupLock;
- import org.chromium.chrome.browser.ChromeActivitySessionTracker;
-@@ -1902,6 +1903,10 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
-         // opt-in, user-configured destination, first launch only.
-         // No-op while locked; the unlock path calls it again.
-         LumoLaunchNotify.maybeNotify(this);
+ import org.chromium.chrome.browser.lumo.LumoWelcome;
+@@ -1908,6 +1909,10 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+         // first run and after a version-changing upgrade, tabbed
+         // mode only. Waits for the startup lock to unlock first.
+         LumoWelcome.maybeShowWelcome(this);
 +        // Lumo (Embed link, desktop patch 0059 port): start the
 +        // same-device session service when the user enabled it in
 +        // settings. No-op when off (the default).
@@ -1156,10 +1156,10 @@ diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strin
 index 7ea85f7..ce09c37 100644
 --- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 +++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
-@@ -2288,4 +2288,33 @@ Chrome を使いやすくするためにデータを使用するその他の設
- <translation id="4997723486391307118">認証情報を含まない正しい HTTPS URL を入力してください。</translation>
- <translation id="1907136528171148695">署名キーは偶数桁の16進数にしてください。</translation>
- <translation id="6024704550264206947">署名キーを安全に保存できませんでした。保存されていません。</translation>
+@@ -2360,4 +2360,33 @@ Chrome を使いやすくするためにデータを使用するその他の設
+ <translation id="297024861416134078">この端末では既定のブラウザを変更できません。</translation>
+ <translation id="771696790157713002">準備ができました</translation>
+ <translation id="114801629057377703">ここで選んだ内容は、あとから設定で変更できます。Lumo へようこそ。</translation>
 +<translation id="8974574626606006696">Embed連携</translation>
 +<translation id="3636941808607142287">オフ。同一端末内の、許可した1つのアプリとだけ連携できます。</translation>
 +<translation id="8625980648658015028">オン。この端末内の許可したアプリだけが接続できます。</translation>
