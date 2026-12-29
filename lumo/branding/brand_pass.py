@@ -444,15 +444,42 @@ def brand_grd_files(src):
 
 
 _TRANSLATION_RE = re.compile(
-    r'<translation id="(\d+)">(.*?)</translation>', re.S)
+    r'<translation id="(?P<id>\d+)"(?P<attrs>[^>]*)>'
+    r'(?P<body>.*?)</translation>', re.S)
+_GENDER_RE = re.compile(r'\bgender="([^"]*)"')
+
+
+def _translation_key(match):
+    """Grit's clique key within one XTB file: (id, gender).
+
+    Two entries with the same key make grit assert in clique.py
+    (``(language, gender) not in self.clique``), so every path
+    below treats the key, not the bare id, as the identity of an
+    entry.  Gender variants of one id are distinct entries and
+    must both survive (and both be re-keyed)."""
+    gender = _GENDER_RE.search(match.group("attrs"))
+    return (match.group("id"),
+            gender.group(1) if gender else "")
 
 
 def brand_xtb_files(src, id_ops, final_ids):
-    """Re-key XTB entries for edited messages, all locales."""
+    """Re-key XTB entries for edited messages, all locales.
+
+    Also removes duplicate (id, gender) entries.  Patch-added
+    translations are the usual source: an Own patch appending a
+    ja entry for a generic word ("Save", "Cancel", "Password",
+    "Turn off") reuses the content-hash id an upstream message
+    with the same English already has in the same XTB, and grit
+    then asserts on the duplicate clique key.  The first entry
+    (the upstream one) wins; later duplicates are dropped.
+    The same claiming discipline covers re-key merges: a
+    destination already served by a kept entry (unedited owner,
+    self-mapped listed name, or an unedited twin kept under the
+    old id) or by an earlier merged source drops the stale
+    entry instead of emitting a second copy of the destination.
+    """
     total = 0
     files_changed = 0
-    if not id_ops:
-        return total, files_changed
     dest_ids = {v[0] for v in id_ops.values()}
     # Destinations whose translation must not keep "Google Chrome"
     # (see xtb_google_too in brand_grd_files).  Applying it by
@@ -462,18 +489,44 @@ def brand_xtb_files(src, id_ops, final_ids):
     dest_google_ids = {v[0] for v in id_ops.values() if v[1]}
     for rel, path in _iter_files(src, {".xtb"}):
         text = path.read_text(encoding="utf-8")
-        if not any(f'id="{i}"' in text
-                   for i in id_ops.keys() | dest_ids):
+        matches = list(_TRANSLATION_RE.finditer(text))
+        if not matches:
             continue
-        existing = {}
-        for m in _TRANSLATION_RE.finditer(text):
-            existing.setdefault(m.group(1), m.group(2))
+        keys = [_translation_key(m) for m in matches]
+        has_dup = len(set(keys)) < len(keys)
+        relevant = any(m.group("id") in id_ops
+                       or m.group("id") in dest_ids
+                       for m in matches)
+        if not has_dup and not relevant:
+            continue
+        # Keys whose entry stays in the file under its own id:
+        # unedited entries, self-mapped listed names, and old-id
+        # copies kept for an unedited twin.  A re-keyed entry
+        # landing on one of these keys is already served.
+        claimed = set()
+        for m, key in zip(matches, keys):
+            old_id = m.group("id")
+            if (old_id not in id_ops
+                    or id_ops[old_id][0] == old_id
+                    or old_id in final_ids):
+                claimed.add(key)
         out = []
         last = 0
         changed = 0
-        claimed = set()
-        for m in _TRANSLATION_RE.finditer(text):
-            old_id, body = m.group(1), m.group(2)
+        seen = set()
+        for m, key in zip(matches, keys):
+            old_id = m.group("id")
+            attrs = m.group("attrs")
+            body = m.group("body")
+            gender = key[1]
+            if key in seen:
+                # Duplicate (id, gender) entry: grit asserts on
+                # this, so drop every copy after the first.
+                out.append(text[last:m.start()])
+                last = m.end()
+                changed += 1
+                continue
+            seen.add(key)
             if old_id not in id_ops:
                 # An unedited entry whose id is the destination of
                 # a re-keying: its body may still carry the brand
@@ -484,8 +537,9 @@ def brand_xtb_files(src, id_ops, final_ids):
                         body, old_id in dest_google_ids)
                     if n:
                         out.append(text[last:m.start()])
-                        out.append(f'<translation id="{old_id}">'
-                                   f"{new_body}</translation>")
+                        out.append(f'<translation id="{old_id}"'
+                                   f"{attrs}>{new_body}"
+                                   "</translation>")
                         last = m.end()
                         changed += 1
                 continue
@@ -501,36 +555,35 @@ def brand_xtb_files(src, id_ops, final_ids):
                 # word to edit: clean the translation in place,
                 # counting only a real change so a re-run is 0.
                 if new_body != body:
-                    out.append(f'<translation id="{old_id}">'
-                               f"{new_body}</translation>")
+                    out.append(f'<translation id="{old_id}"'
+                               f"{attrs}>{new_body}</translation>")
                     changed += 1
                 else:
                     out.append(m.group(0))
             elif old_id in final_ids:
                 # An unedited twin still uses the old id; keep the
-                # old entry and add the re-keyed one next to it.
+                # old entry and add the re-keyed one next to it,
+                # unless the destination is already served.
                 out.append(m.group(0))
-                if new_id not in existing and new_id not in claimed:
-                    out.append(f'\n<translation id="{new_id}">'
-                               f"{new_body}</translation>")
-                    claimed.add(new_id)
+                if (new_id, gender) not in claimed:
+                    out.append(f'\n<translation id="{new_id}"'
+                               f"{attrs}>{new_body}</translation>")
+                    claimed.add((new_id, gender))
                     changed += 1
             else:
-                if new_id in claimed or (
-                        new_id in existing and new_id != old_id
-                        and new_id not in id_ops):
-                    # Destination already served: either two edited
+                if (new_id, gender) in claimed:
+                    # Destination already served: two edited
                     # messages merged into one English string
-                    # ("Chrome" and "Chromium" both -> "Lumo", first
-                    # translation wins) or an unedited message
-                    # already owns the destination id.  Drop the
+                    # ("Chrome" and "Chromium" both -> "Lumo",
+                    # first translation wins), or a kept entry
+                    # already owns the destination key.  Drop the
                     # stale entry; the merged message keeps a
                     # translation either way.
                     changed += 1
                 else:
-                    out.append(f'<translation id="{new_id}">'
-                               f"{new_body}</translation>")
-                    claimed.add(new_id)
+                    out.append(f'<translation id="{new_id}"'
+                               f"{attrs}>{new_body}</translation>")
+                    claimed.add((new_id, gender))
                     changed += 1
             last = m.end()
         if changed:
@@ -907,19 +960,28 @@ def check_invariant(src):
                             _GOOGLE_CHROME_RE.search(t)
                             for t in nodes))):
                 remaining.append(f"{rel}: {name}")
-    if branded_ids:
-        for rel, path in _iter_files(src, {".xtb"}):
-            text = path.read_text(encoding="utf-8")
-            if "Google Chrome" not in text:
-                continue
-            for m in _TRANSLATION_RE.finditer(text):
-                if m.group(1) in branded_ids and \
-                        _GOOGLE_CHROME_RE.search(m.group(2)):
-                    names = ",".join(
-                        sorted(branded_ids[m.group(1)]))
-                    remaining.append(
-                        f"{rel}: {names} (translation still "
-                        "says Google Chrome)")
+    for rel, path in _iter_files(src, {".xtb"}):
+        text = path.read_text(encoding="utf-8")
+        seen = set()
+        for m in _TRANSLATION_RE.finditer(text):
+            # A duplicate (id, gender) key is what grit asserts
+            # on in clique.py; brand_xtb_files removes them, so
+            # any survivor here means a shape it did not handle
+            # and must fail in prep, not in a later grit step.
+            key = _translation_key(m)
+            if key in seen:
+                remaining.append(
+                    f"{rel}: duplicate translation id {key[0]}"
+                    + (f" gender={key[1]}" if key[1] else ""))
+            seen.add(key)
+            if (branded_ids and "Google Chrome" in text
+                    and m.group("id") in branded_ids
+                    and _GOOGLE_CHROME_RE.search(m.group("body"))):
+                names = ",".join(
+                    sorted(branded_ids[m.group("id")]))
+                remaining.append(
+                    f"{rel}: {names} (translation still "
+                    "says Google Chrome)")
     return remaining
 
 
