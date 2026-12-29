@@ -22,15 +22,15 @@ diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java
 index 6af75d8..8020a2b 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -37,6 +37,8 @@ chrome_java_sources = [
-   "java/src/org/chromium/chrome/browser/LaunchIntentDispatcher.java",
+@@ -38,6 +38,8 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/LauncherShortcutActivity.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoDebugLog.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java",
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index 438641b..0d5f892 100644
 --- a/chrome/android/java/AndroidManifest.xml
@@ -643,7 +643,7 @@ diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strin
 index ce09c37..a0ae730 100644
 --- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 +++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
-@@ -2317,4 +2317,8 @@ Chrome を使いやすくするためにデータを使用するその他の設
+@@ -2389,4 +2389,8 @@ Chrome を使いやすくするためにデータを使用するその他の設
  <translation id="17898494992039263792">許可したアプリの接続待ち:</translation>
  <translation id="5702987232842159181">接続中:</translation>
  <translation id="9058106830386429967">停止してオフにする</translation>
