@@ -1418,13 +1418,12 @@ diff --git a/ffmpeg_generated.gni b/ffmpeg_generated.gni
 index 108f25ed38..778424791d 100644
 --- a/ffmpeg_generated.gni
 +++ b/ffmpeg_generated.gni
-@@ -312,6 +312,23 @@ if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
+@@ -312,6 +312,22 @@ if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
      (is_apple && ffmpeg_branding == "Chrome") ||
      (is_win && ffmpeg_branding == "Chrome") ||
      (use_linux_config && ffmpeg_branding == "Chrome")) {
 +
 +  ffmpeg_c_sources += [
-+    "libavcodec/bswapdsp.c",
 +    "libavcodec/hevc/autorename_libavcodec_hevc_parse.c",
 +    "libavcodec/hevc/autorename_libavcodec_hevc_parser.c",
 +    "libavcodec/hevc/autorename_libavcodec_hevc_cabac.c",
@@ -1442,19 +1441,17 @@ index 108f25ed38..778424791d 100644
    ffmpeg_c_sources += [
      "libavcodec/aom_film_grain.c",
      "libavcodec/atsc_a53.c",
-@@ -352,6 +369,25 @@ if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
+@@ -352,6 +369,23 @@ if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
  if ((current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
      (is_win && current_cpu == "x86" && ffmpeg_branding == "Chrome") ||
      (use_linux_config && current_cpu == "x86" && ffmpeg_branding == "Chrome")) {
 +
 +  ffmpeg_c_sources += [
-+    "libavcodec/x86/bswapdsp_init.c",
 +    "libavcodec/x86/hevc/dsp_init.c",
 +    "libavcodec/x86/h26x/h2656dsp.c",
 +  ]
 +
 +  ffmpeg_asm_sources += [
-+    "libavcodec/x86/bswapdsp.asm",
 +    "libavcodec/x86/hevc/add_res.asm",
 +    "libavcodec/x86/hevc/deblock.asm",
 +    "libavcodec/x86/hevc/dequant.asm",

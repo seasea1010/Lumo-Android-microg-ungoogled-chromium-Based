@@ -1107,8 +1107,7 @@ index 00d744263d..25de40fef8 100644
    ]
  
    ffmpeg_c_sources += [
-@@ -368,6 +377,7 @@ if ((current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
-     "libavcodec/x86/bswapdsp_init.c",
+@@ -368,5 +377,6 @@ if ((current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
      "libavcodec/x86/hevc/dsp_init.c",
      "libavcodec/x86/h26x/h2656dsp.c",
 +    "libavcodec/x86/ac3dsp_init.c",
