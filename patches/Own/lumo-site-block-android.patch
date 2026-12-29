@@ -17,6 +17,14 @@ accessors. Known limits match desktop: WebSocket and DNS prefetch
 are not covered, and already-loaded or back-forward-cached pages
 keep what they have until they navigate or reload.
 ---
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -680,3 +680,4 @@ chrome_java_resources = [
+   "java/res/xml/unified_account_settings_preferences.xml",
+   "java/res/xml/universal_opt_out_preferences.xml",
++  "java/res/xml/lumo_site_block_preferences.xml",
+ ]
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
 index 76394eb..2283f21 100644
 --- a/chrome/android/chrome_java_sources.gni
