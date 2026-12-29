@@ -14,9 +14,9 @@ diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_ja
 index 69559f0..0baa223 100644
 --- a/chrome/android/chrome_java_resources.gni
 +++ b/chrome/android/chrome_java_resources.gni
-@@ -670,6 +670,7 @@ chrome_java_resources = [
-   "java/res/xml/homepage_preferences.xml",
+@@ -671,6 +671,7 @@ chrome_java_resources = [
    "java/res/xml/legal_information_preferences.xml",
+   "java/res/xml/lumo_labs_preferences.xml",
    "java/res/xml/lumo_sync_diagnostics_preferences.xml",
 +  "java/res/xml/lumo_memory_saver_preferences.xml",
    "java/res/xml/main_preferences.xml",
