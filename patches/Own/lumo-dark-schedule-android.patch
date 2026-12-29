@@ -109,10 +109,10 @@ index 4fd2814..8066028 100644
      public static final String PURE_BLACK = "Chrome.Theme.PureBlack";
  
      public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
-@@ -1220,6 +1236,12 @@ public final class ChromePreferenceKeys {
-                 LUMO_NTP_MEMO,
-                 LUMO_NTP_TODOS,
-                 LUMO_NTP_BACKGROUND_IMAGE,
+@@ -1200,6 +1216,12 @@ public final class ChromePreferenceKeys {
+     @CheckDiscard("Validation is performed in tests and in debug builds.")
+     static List<String> getKeysInUse() {
+         return Arrays.asList(
 +                LUMO_DARK_MODE_SCHEDULE_ENABLED,
 +                LUMO_DARK_MODE_SCHEDULE_START_HOUR,
 +                LUMO_DARK_MODE_SCHEDULE_END_HOUR,
