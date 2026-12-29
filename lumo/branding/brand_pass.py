@@ -308,7 +308,8 @@ def _iter_files(src, suffixes):
 def brand_grd_files(src):
     """Edit GRD/GRDP messages; return (edited, id_ops, final_ids)."""
     id_ops = {}     # old grit id -> (new grit id, google_chrome_too)
-    known_ids = {}  # grit id -> presentable content (pre-edit)
+    known_ids = {}  # grit id -> (content, meaning, name) pre-edit
+    dest_info = {}  # new grit id -> (content, meaning, name) post-edit
     final_ids = set()
     total = 0
     name_re = re.compile(r'\bname\s*=\s*"([^"]+)"')
@@ -341,8 +342,9 @@ def brand_grd_files(src):
                 continue
             meaning = elem.get("meaning") or ""
             old_id = _grit_message_id(content, meaning)
-            prev = known_ids.setdefault(old_id, content)
-            if prev != content:
+            prev = known_ids.setdefault(
+                old_id, (content, meaning, name))
+            if prev[:2] != (content, meaning):
                 raise BrandError(
                     f"{rel}: grit id collision for {name}")
             nodes = _text_nodes(elem)
@@ -402,6 +404,8 @@ def brand_grd_files(src):
                 # replacement for the XTB body.
                 op = (new_id, prev_google or xtb_google_too, op[2])
             id_ops[old_id] = op
+            dest_info.setdefault(
+                new_id, (new_content, meaning, name))
             final_ids.add(new_id)
             edits.append((start, end, new_seg))
         if edits:
@@ -411,13 +415,31 @@ def brand_grd_files(src):
             total += len(edits)
     for old_id, (new_id, _g, _r) in id_ops.items():
         if new_id in known_ids and old_id != new_id:
-            # New id already belongs to a different pre-existing
-            # message; re-keying would steal its translations.
-            # Only fatal if that message stays at the id.
+            # New id already belongs to a pre-existing message.
+            # That is a legitimate merge when the edited English
+            # now equals that message's English exactly (content
+            # and meaning): e.g. the single-word "Chrome" /
+            # "Chromium" product name becomes "Lumo", which an
+            # Own message (IDS_LUMO_HUB_TITLE) already says.
+            # Grit itself dedupes identical messages onto one id,
+            # and brand_xtb_files already merges the translations
+            # (the destination entry wins).  Only a destination
+            # whose content or meaning differs would steal another
+            # message's translations, so only that stays fatal,
+            # and only if that message stays at the id.
             if new_id in final_ids and new_id not in id_ops:
-                raise BrandError(
-                    f"new grit id {new_id} collides with an "
-                    "unchanged message; refusing to re-key")
+                known_content, known_meaning, known_name = \
+                    known_ids[new_id]
+                new_content, new_meaning, new_name = \
+                    dest_info[new_id]
+                if (known_content, known_meaning) != (
+                        new_content, new_meaning):
+                    raise BrandError(
+                        f"new grit id {new_id} for {new_name} "
+                        f"({new_content!r}) collides with "
+                        f"unchanged {known_name} "
+                        f"({known_content!r}); refusing to "
+                        "re-key")
     return total, id_ops, final_ids
 
 
