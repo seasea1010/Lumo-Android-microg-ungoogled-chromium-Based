@@ -41,10 +41,8 @@ diff --git a/chrome/browser/preferences/android/java/src/org/chromium/chrome/bro
      public static final String LOCALE_MANAGER_AUTO_SWITCH = "LocaleManager_PREF_AUTO_SWITCH";
      public static final String LOCALE_MANAGER_MISSING_TIMEZONES =
              "com.android.chrome.MISSING_TIMEZONES";
-@@ -1200,4 +1215,9 @@
-     @CheckDiscard("Validation is performed in tests and in debug builds.")
-     static List<String> getKeysInUse() {
-         return Arrays.asList(
+@@ -1242,2 +1257,7 @@
+                 LUMO_DEV_STAGE_LABEL_ENABLED,
 +                LUMO_NTP_CONFIG,
 +                LUMO_NTP_ENABLED,
 +                LUMO_NTP_MEMO,
