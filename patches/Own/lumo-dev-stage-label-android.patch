@@ -103,7 +103,7 @@ index 8066028..74e0d79 100644
      public static final String PURE_BLACK = "Chrome.Theme.PureBlack";
  
      public static final String FIRST_RUN_FLOW_COMPLETE = "first_run_flow";
-@@ -1242,6 +1247,7 @@ public final class ChromePreferenceKeys {
+@@ -1222,6 +1227,7 @@ public final class ChromePreferenceKeys {
                  LUMO_DARK_MODE_SCHEDULE_LAST_APPLIED,
                  LUMO_DARK_MODE_SCHEDULE_USER_OVERRIDE,
                  LUMO_DARK_MODE_SCHEDULE_PURE_BLACK,
