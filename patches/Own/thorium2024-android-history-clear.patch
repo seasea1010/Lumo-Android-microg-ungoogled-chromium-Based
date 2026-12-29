@@ -157,9 +157,13 @@ index 3bd4ce172829d..633b3d673c77c 100644
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -5400,5 +5400,13 @@ const FeatureEntry kFeatureEntries[] = {
+@@ -5400,9 +5400,17 @@ const FeatureEntry kFeatureEntries[] = {
       flag_descriptions::kUiPartialSwapDescription, kOsAll,
       SINGLE_DISABLE_VALUE_TYPE(switches::kUIDisablePartialSwap)},
+     {"lumo-glic-menu", "Restore Gemini (Glic) entry points",
+      "Restores the Gemini/Glic entry points that Lumo removes by "
+      "default on Android. Takes effect after relaunch.",
+      kOsAndroid, FEATURE_VALUE_TYPE(features::kLumoGlicMenu)},
 +    {"keep-all-history", "Keep all history",
 +     "Stops the 90-day history expiration so history is kept "
 +     "indefinitely. Takes effect after relaunch.",
