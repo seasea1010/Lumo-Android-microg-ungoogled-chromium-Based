@@ -27,22 +27,22 @@ index 097dccc..f7b68a5 100644
    "java/res/xml/homepage_preferences.xml",
    "java/res/xml/legal_information_preferences.xml",
 +  "java/res/xml/lumo_embed_accessibility_service.xml",
-   "java/res/xml/main_preferences.xml",
-   "java/res/xml/on_startup_preferences.xml",
-   "java/res/xml/personalize_google_services_preferences.xml",
+   "java/res/xml/lumo_labs_preferences.xml",
+   "java/res/xml/lumo_sync_diagnostics_preferences.xml",
+   "java/res/xml/lumo_debug_log_preferences.xml",
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
 index 8020a2b..60fe118 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -39,6 +39,8 @@ chrome_java_sources = [
+@@ -40,6 +40,8 @@ chrome_java_sources = [
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbed.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCapture.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbedCaptureActivity.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedAccessibilityService.java",
 +  "java/src/org/chromium/chrome/browser/lumo/LumoEmbedInput.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoEmbedService.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
-   "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoExtensionUpdateNotifier.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoMemorySaver.java",
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 index 0d5f892..c9fece9 100644
 --- a/chrome/android/java/AndroidManifest.xml
@@ -546,7 +546,7 @@ diff --git a/chrome/browser/ui/android/strings/translations/android_chrome_strin
 index a0ae730..48010bd 100644
 --- a/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
 +++ b/chrome/browser/ui/android/strings/translations/android_chrome_strings_ja.xtb
-@@ -2321,4 +2321,11 @@ Chrome を使いやすくするためにデータを使用するその他の設
+@@ -2393,4 +2393,11 @@ Chrome を使いやすくするためにデータを使用するその他の設
  <translation id="6427660731127905448">このスイッチがオンでないとキャプチャはできません。オンでも、キャプチャのたびに通知をタップして、システムの画面キャプチャ確認ダイアログで承認が必要です。Androidではブラウザのウィンドウだけでなく画面全体が対象になります。画像の送信先は、この端末内の許可したアプリだけです。Lumoの通知がオフだとキャプチャは開始できません。</translation>
  <translation id="14961623848452016078">画面キャプチャの要求があります</translation>
  <translation id="9679692100918124169">許可したEmbed連携アプリが画面キャプチャを要求しています。タップするとシステムの同意ダイアログを確認できます。</translation>
