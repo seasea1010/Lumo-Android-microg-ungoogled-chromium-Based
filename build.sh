@@ -378,7 +378,7 @@ while read -r _mp; do
   if   ( cd src && git apply --whitespace=nowarn "../$_f" ) 2>/dev/null; then echo "microG: applied $_mp"
   elif ( cd src && git apply --3way --whitespace=nowarn "../$_f" ) 2>/dev/null; then echo "microG: applied 3way $_mp"
   elif ( cd src && patch -p1 --forward --no-backup-if-mismatch -i "../$_f" >/tmp/mg.out 2>&1 ); then echo "microG: applied patch $_mp"
-  else tail -5 /tmp/mg.out 2>/dev/null; echo "FATAL: microG patch failed: $_mp"; exit 1; fi
+  else tail -40 /tmp/mg.out 2>/dev/null; echo "FATAL: microG patch failed: $_mp"; exit 1; fi
 done < patches/MicroG/series
 
 [ -f src/components/signin/public/android/java/src/org/chromium/components/signin/MicroGAccountManagerDelegate.java ] \
@@ -405,7 +405,7 @@ for _layer in Extensions Extensions/Ultimatum Extensions/misc Extensions/helium 
     if   ( cd src && git apply --whitespace=nowarn "../$_f" ) 2>/dev/null; then echo "$_layer: applied $_ep"
     elif ( cd src && git apply --3way --whitespace=nowarn "../$_f" ) 2>/dev/null; then echo "$_layer: applied 3way $_ep"
     elif ( cd src && patch -p1 --forward --no-backup-if-mismatch -i "../$_f" >/tmp/ext.out 2>&1 ); then echo "$_layer: applied patch $_ep"
-    else tail -5 /tmp/ext.out 2>/dev/null; echo "FATAL: $_layer patch failed: $_ep"; exit 1; fi
+    else tail -40 /tmp/ext.out 2>/dev/null; echo "FATAL: $_layer patch failed: $_ep"; exit 1; fi
   done < "patches/$_layer/series"
   echo "$_layer: layer applied"
 done
@@ -419,7 +419,7 @@ while read -r _ep; do
   if   ( cd src/third_party/ffmpeg && git apply --whitespace=nowarn "../../../$_f" ) 2>/dev/null; then echo "ffmpeg: applied $_ep"
   elif ( cd src/third_party/ffmpeg && git apply --3way --whitespace=nowarn "../../../$_f" ) 2>/dev/null; then echo "ffmpeg: applied 3way $_ep"
   elif ( cd src/third_party/ffmpeg && patch -p1 --forward --no-backup-if-mismatch -i "../../../$_f" >/tmp/ff.out 2>&1 ); then echo "ffmpeg: applied patch $_ep"
-  else tail -5 /tmp/ff.out 2>/dev/null; echo "FATAL: ffmpeg patch failed: $_ep"; exit 1; fi
+  else tail -40 /tmp/ff.out 2>/dev/null; echo "FATAL: ffmpeg patch failed: $_ep"; exit 1; fi
 done < patches/ffmpeg/series
 echo "ffmpeg: layer applied"
 
