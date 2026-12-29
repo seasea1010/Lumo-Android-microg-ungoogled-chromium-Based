@@ -24,10 +24,10 @@ diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_ja
 index 097dccc..69559f0 100644
 --- a/chrome/android/chrome_java_resources.gni
 +++ b/chrome/android/chrome_java_resources.gni
-@@ -669,6 +669,7 @@ chrome_java_resources = [
-   "java/res/xml/google_services_preferences.xml",
+@@ -670,6 +670,7 @@ chrome_java_resources = [
    "java/res/xml/homepage_preferences.xml",
    "java/res/xml/legal_information_preferences.xml",
+   "java/res/xml/lumo_labs_preferences.xml",
 +  "java/res/xml/lumo_sync_diagnostics_preferences.xml",
    "java/res/xml/main_preferences.xml",
    "java/res/xml/on_startup_preferences.xml",
@@ -43,7 +43,7 @@ index 5467ac3..30576c8 100644
 +  "java/src/org/chromium/chrome/browser/lumo/LumoSyncDiagnostics.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoLaunchNotify.java",
    "java/src/org/chromium/chrome/browser/lumo/LumoStartupLock.java",
-   "java/src/org/chromium/chrome/browser/OmahaServiceStartDelayer.java",
+   "java/src/org/chromium/chrome/browser/lumo/LumoWelcome.java",
 @@ -1098,6 +1099,7 @@ chrome_java_sources = [
  
    # LINT.IfChange(MainSettingsBuildRule)
