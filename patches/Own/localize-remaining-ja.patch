@@ -14,11 +14,10 @@ UI, grouped by where they came from:
   name in bookmark_bridge.cc become string resources (the success
   toast takes count and path placeholders).
 * The FolsomClient detail lines shown after "詳細:" in the
-  re-authentication error dialog are Japanese now. The logcat
-  stage lines stay English; the detail also reaches the log as
-  the exception message, which is fine as it is the same text
-  the user saw. The "Empty domain" / "not retrievable" matching
-  against the service's own status text is unchanged.
+  re-authentication error dialog are already Japanese in the
+  MicroG layer (Support-microg-8-package-name.patch), which
+  applies before this patch, so there is no FolsomClient hunk
+  here. The logcat stage lines stay English.
 * The proxy configuration page (a plain HTML resource with no
   $i18n wiring) swaps its labels to Japanese in JS when the UI
   language is Japanese, and its settings entry title moves from
@@ -414,105 +413,6 @@ diff --git a/components/strings/components_strings_ja.xtb b/components/strings/c
 +<translation id="4904140088524523098">サポートされていない機能</translation>
  </translationbundle>
 \ No newline at end of file
-diff --git a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
---- a/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
-+++ b/components/trusted_vault/android/java/src/org/chromium/components/trusted_vault/FolsomClient.java
-@@ -359,7 +359,7 @@
-                                 email,
-                                 this,
-                                 LumoErrorReporter.Kind.TIMEOUT,
--                                "timed out waiting for the key retrieval service");
-+                                "鍵取得サービスからの応答がタイムアウトしました");
-                     }
- 
-                     @Override
-@@ -546,7 +546,7 @@
-         } catch (RemoteException e) {
-             Log.w(TAG, "startUxFlow: FAILED stage=service-call, the call threw", e);
-             completeFromFallbackOrFail(
--                    email, op, LumoErrorReporter.Kind.SERVICE_ERROR, "startUxFlow call failed");
-+                    email, op, LumoErrorReporter.Kind.SERVICE_ERROR, "本人確認フローの開始に失敗しました");
-         }
-     }
- 
-@@ -567,8 +567,8 @@
-     }
- 
-     private static String describeStatus(Status status) {
--        if (status == null) return "no status returned by the service";
--        return "status " + status.getStatusCode() + ": " + status.getStatusMessage();
-+        if (status == null) return "サービスからステータスが返りませんでした";
-+        return "ステータス " + status.getStatusCode() + ": " + status.getStatusMessage();
-     }
- 
-     private void completeFromFallbackOrFail(
-@@ -583,7 +583,7 @@
-             op.fail(
-                     new TrustedVaultFailureException(
-                             kindHint != null ? kindHint : LumoErrorReporter.Kind.UNKNOWN,
--                            detail != null ? detail : "No key retrieval intent available"));
-+                            detail != null ? detail : "本人確認画面を開くための情報がありません"));
-         }
-     }
- 
-@@ -642,7 +642,7 @@
-                                 + TIMEOUT_MS
-                                 + "ms");
-                 mLastConnectFailureKind = LumoErrorReporter.Kind.TIMEOUT;
--                mLastConnectFailureDetail = "timed out connecting to the key retrieval service";
-+                mLastConnectFailureDetail = "鍵取得サービスへの接続がタイムアウトしました";
-                 LumoErrorReporter.reportBackgroundError(LumoErrorReporter.Kind.TIMEOUT);
-                 teardownConnection();
-                 failConnectionWaiters();
-@@ -710,10 +710,10 @@
-             Log.w(TAG, "bindService threw for " + attempt.description, e);
-             recordConnectFailure(
-                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
--                    "bindService threw for " + attempt.description);
-+                    "MicroG サービスへの接続開始で例外が発生しました（" + attempt.description + "）");
-         }
-         if (!accepted) {
--            Log.w(TAG, "bindService returned false for " + attempt.description);
-+            Log.w(TAG, "MicroG サービスへの接続を開始できませんでした（" + attempt.description + "）");
-             recordConnectFailure(
-                     LumoErrorReporter.Kind.SERVICE_UNAVAILABLE,
-                     "bindService returned false for " + attempt.description);
-@@ -772,7 +772,7 @@
-         if (broker == null) {
-             Log.w(TAG, "connect: FAILED stage=handshake, the bound binder is not a GMS broker");
-             recordConnectFailure(
--                    LumoErrorReporter.Kind.SERVICE_ERROR, "bound binder is not a GMS broker");
-+                    LumoErrorReporter.Kind.SERVICE_ERROR, "接続先が MicroG のサービスではありませんでした");
-             tryBindAttempt(attemptIndex + 1);
-             return;
-         }
-@@ -814,7 +814,7 @@
-         } catch (RemoteException e) {
-             Log.w(TAG, "connect: FAILED stage=handshake, the getService call threw", e);
-             recordConnectFailure(
--                    LumoErrorReporter.Kind.SERVICE_ERROR, "broker getService call failed");
-+                    LumoErrorReporter.Kind.SERVICE_ERROR, "MicroG サービスの取得に失敗しました");
-             tryBindAttempt(attemptIndex + 1);
-         }
-     }
-@@ -830,7 +830,7 @@
-                     "connect: FAILED stage=handshake, broker refused with status " + statusCode);
-             recordConnectFailure(
-                     LumoErrorReporter.Kind.HANDSHAKE_REFUSED,
--                    "broker handshake refused with status " + statusCode);
-+                    "MicroG サービスが接続を受け付けませんでした（ステータス " + statusCode + "）");
-             tryBindAttempt(attemptIndex + 1);
-             return;
-         }
-@@ -842,7 +842,7 @@
-                             + " retrieval service");
-             recordConnectFailure(
-                     LumoErrorReporter.Kind.SERVICE_ERROR,
--                    "handshake returned an unusable service binder");
-+                    "MicroG サービスから利用できない応答が返りました");
-             tryBindAttempt(attemptIndex + 1);
-             return;
-         }
 diff --git a/components/webui/about/resources/about_credits.js b/components/webui/about/resources/about_credits.js
 --- a/components/webui/about/resources/about_credits.js
 +++ b/components/webui/about/resources/about_credits.js
