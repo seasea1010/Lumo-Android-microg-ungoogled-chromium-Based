@@ -163,10 +163,10 @@ diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/j
 index 17f7871..c5b0b38 100644
 --- a/chrome/android/java/res/xml/main_preferences.xml
 +++ b/chrome/android/java/res/xml/main_preferences.xml
-@@ -125,5 +125,11 @@ found in the LICENSE file.
-         android:key="about_chrome"
-         android:order="31"
-         android:title="@string/prefs_about_chrome"/>
+@@ -173,5 +173,11 @@ found in the LICENSE file.
+         android:order="37"
+         android:title="@string/lumo_debug_log_title"
+         android:summary="@string/lumo_debug_log_summary"/>
 +    <org.chromium.components.browser_ui.settings.ChromeBasePreference
 +        android:fragment="org.chromium.chrome.browser.settings.LumoHubSettings"
 +        android:key="lumo_hub"
@@ -321,10 +321,10 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
 index 732afda..493ae19 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2122,6 +2122,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
-   // patch 0063): on by default, same as desktop.
-   registry->RegisterBooleanPref(prefs::kLumoExtensionNotifyEnabled,
-                                 true);
+@@ -2128,6 +2128,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   // 0048): registrations live in this dictionary pref, empty until
+   // the user adds an extension from GitHub.
+   registry->RegisterDictionaryPref(prefs::kLumoGithubExtensions);
 +  // Lumo UI font (Android port of desktop patch 0047): empty is
 +  // the platform default font.
 +  registry->RegisterStringPref(prefs::kLumoUiFontFamily, std::string());
