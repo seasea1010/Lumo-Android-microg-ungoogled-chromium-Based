@@ -74,7 +74,7 @@ index 105c2e2..f15eeff 100644
 +    }
 +    const egg = getRequiredElement('lumo_easter_egg');
 +    egg.hidden = false;
-+    egg.textContent = messages[(taps - 7) % messages.length];
++    egg.textContent = messages[(taps - 7) % messages.length] ?? '';
 +  });
  }
  
