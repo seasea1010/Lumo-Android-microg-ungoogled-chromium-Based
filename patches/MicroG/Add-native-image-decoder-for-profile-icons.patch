@@ -159,7 +159,7 @@ new file mode 100644
 index 0000000000000..7672316e43728
 --- /dev/null
 +++ b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/NativeImageDecoder.java
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2025 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
