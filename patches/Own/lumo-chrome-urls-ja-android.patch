@@ -73,7 +73,7 @@ index 1ea42f5..ff1b7d6 100644
 +        html`<span>内部デバッグ用ページは現在</span>` :
 +        html`<span>Internal debugging pages are currently </span>`}
 +    <span class="bold">${this.getDebugPagesEnabledText_()}</span>${
-+        this.isJapanese_() ? '' : html`<span>.</span>`}
++        !this.isJapanese_() ? html`<span>.</span>` : ''}
    </p>
    <cr-button @click="${this.onToggleDebugPagesClick_}"
        ?disabled="${this.debugPagesButtonDisabled_}">
