@@ -109,14 +109,15 @@ diff --git a/components/gcm_driver/resources/gcm_internals.css b/components/gcm_
 index d3c3021..7c981e8 100644
 --- a/components/gcm_driver/resources/gcm_internals.css
 +++ b/components/gcm_driver/resources/gcm_internals.css
-@@ -45,3 +45,7 @@ th {
- #android-secret-container.invisible {
-   display: none;
+@@ -9,7 +9,8 @@ h1 {
  }
-+
-+td {
+ 
+ td {
 +  overflow-wrap: anywhere;
-+}
+   padding: 4px;
+ }
+ 
+ tr:nth-child(odd) {
 diff --git a/components/sync/service/resources/about.css b/components/sync/service/resources/about.css
 index d8b096e..5464649 100644
 --- a/components/sync/service/resources/about.css
