@@ -46,7 +46,7 @@ new file mode 100644
 index 0000000..f74c3bc
 --- /dev/null
 +++ b/extensions/browser/install/firefox_manifest_translator.cc
-@@ -0,0 +1,834 @@
+@@ -0,0 +1,833 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -55,7 +55,6 @@ index 0000000..f74c3bc
 +
 +#include <array>
 +#include <cstdint>
-+#include <cstring>
 +#include <utility>
 +
 +#include "base/files/file.h"
@@ -510,7 +509,7 @@ index 0000000..f74c3bc
 +    if (hex.size() != 6 && hex.size() != 8) {
 +      return false;
 +    }
-+    int values[4] = {0, 0, 0, 0};
++    std::array<int, 4> values = {0, 0, 0, 0};
 +    for (size_t i = 0; i < hex.size() / 2; ++i) {
 +      const int hi = hex_value(hex[2 * i]);
 +      const int lo = hex_value(hex[2 * i + 1]);
@@ -538,7 +537,7 @@ index 0000000..f74c3bc
 +    if (parts.size() != (has_alpha ? 4u : 3u)) {
 +      return false;
 +    }
-+    int rgb[3] = {0, 0, 0};
++    std::array<int, 3> rgb = {0, 0, 0};
 +    for (int i = 0; i < 3; ++i) {
 +      if (parts[i].ends_with("%")) {
 +        double percent = 0;
@@ -722,7 +721,7 @@ index 0000000..f74c3bc
 +  // package, so it cannot be used to peek at the first bytes.
 +  std::array<uint8_t, 4> header;
 +  return file.ReadAndCheck(0, header) &&
-+         std::memcmp(header.data(), "PK\x03\x04", header.size()) == 0;
++         header == std::array<uint8_t, 4>{'P', 'K', 0x03, 0x04};
 +}
 +
 +bool IsFirefoxPackageFile(const base::FilePath& package_path) {
