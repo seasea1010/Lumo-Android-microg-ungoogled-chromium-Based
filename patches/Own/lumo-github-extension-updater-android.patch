@@ -65,7 +65,7 @@ new file mode 100644
 index 0000000..6f8afbe
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_github_extension_updater.cc
-@@ -0,0 +1,876 @@
+@@ -0,0 +1,877 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -443,7 +443,8 @@ index 0000000..6f8afbe
 +    return std::nullopt;
 +  }
 +  crx_file::CrxFileHeader header;
-+  if (!header.ParseFromArray(crx_bytes.data() + 12, header_len) ||
++  if (!header.ParseFromArray(crx_bytes.substr(12, header_len).data(),
++                             header_len) ||
 +      header.sha256_with_rsa_size() == 0 ||
 +      header.sha256_with_rsa(0).public_key().empty()) {
 +    return std::nullopt;
