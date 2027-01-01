@@ -423,6 +423,24 @@ while read -r _ep; do
 done < patches/ffmpeg/series
 echo "ffmpeg: layer applied"
 
+# Fail in prep, not hours later at link time, if the ffmpeg layer did
+# not land (build #56 died on a missing hevc pred source this way).
+for _ff_src in libavcodec/x86/hevc/pred_init.c \
+               libavcodec/x86/hevc/pred.asm \
+               libavcodec/riscv/hevcdsp_idct_rvv.S; do
+  grep -q "\"$_ff_src\"" src/third_party/ffmpeg/ffmpeg_generated.gni \
+    || { echo "FATAL: ffmpeg source missing from gni: $_ff_src"; exit 1; }
+done
+for _ff_cfg in android/arm64 linux/x64; do
+  grep -q "#define CONFIG_HEVC_DECODER 1" \
+    "src/third_party/ffmpeg/chromium/config/Chrome/$_ff_cfg/config_components.h" \
+    || { echo "FATAL: HEVC decoder not enabled for $_ff_cfg"; exit 1; }
+  grep -q "#define CONFIG_AC3_DECODER 1" \
+    "src/third_party/ffmpeg/chromium/config/Chrome/$_ff_cfg/config_components.h" \
+    || { echo "FATAL: AC3 decoder not enabled for $_ff_cfg"; exit 1; }
+done
+echo "ffmpeg: layer verified"
+
 grep -q "is_desktop_android_thorium" src/build/config/chrome_build.gni \
   || { echo "FATAL: desktop-android buildflags missing"; exit 1; }
 grep -q "base::FEATURE_ENABLED_BY_DEFAULT" \
