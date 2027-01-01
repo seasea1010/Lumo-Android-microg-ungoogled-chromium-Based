@@ -1,0 +1,45 @@
+subject: Lumo Android: add missing HEVC pred (x86) and riscv idct sources (ffmpeg root)
+
+APPLY ROOT: third_party/ffmpeg (not src). build.sh applies this with
+cwd=src/third_party/ffmpeg (patches/ffmpeg/series), after the HEVC,
+AC3/EAC3 and android-x86-nasm patches.
+The HEVC patch added libavcodec/hevc/pred.c, which calls
+ff_hevc_pred_init_x86 on x86 with HAVE_X86ASM, but never listed
+libavcodec/x86/hevc/pred_init.c (which defines it) or
+libavcodec/x86/hevc/pred.asm (which defines the asm routines it
+references). Host-toolchain links (v8_context_snapshot_generator for
+both arm and arm64 targets) therefore failed with
+"undefined symbol: ff_hevc_pred_init_x86" in build #56.
+Upstream libavcodec/x86/hevc/Makefile lists pred.o and pred_init.o
+under CONFIG_HEVC_DECODER; aarch64 and arm lists in the HEVC patch
+already match their Makefiles. The riscv list likewise missed
+hevcdsp_idct_rvv.S from libavcodec/riscv/Makefile, added here too.
+---
+diff --git a/ffmpeg_generated.gni b/ffmpeg_generated.gni
+--- a/ffmpeg_generated.gni
++++ b/ffmpeg_generated.gni
+@@ -376,5 +376,6 @@
+   ffmpeg_c_sources += [
+     "libavcodec/x86/hevc/dsp_init.c",
++    "libavcodec/x86/hevc/pred_init.c",
+     "libavcodec/x86/h26x/h2656dsp.c",
+     "libavcodec/x86/ac3dsp_init.c",
+   ]
+@@ -387,6 +388,7 @@
+       "libavcodec/x86/hevc/dequant.asm",
+       "libavcodec/x86/hevc/idct.asm",
+       "libavcodec/x86/hevc/mc.asm",
++      "libavcodec/x86/hevc/pred.asm",
+       "libavcodec/x86/hevc/sao.asm",
+       "libavcodec/x86/hevc/sao_10bit.asm",
+       "libavcodec/x86/h26x/h2656_inter.asm",
+@@ -475,7 +477,8 @@
+   ]
+
+   ffmpeg_gas_sources += [
+-    "libavcodec/riscv/h26x/h2656_inter_rvv.S"
++    "libavcodec/riscv/h26x/h2656_inter_rvv.S",
++    "libavcodec/riscv/hevcdsp_idct_rvv.S",
+   ]
+
+   ffmpeg_c_sources += [
