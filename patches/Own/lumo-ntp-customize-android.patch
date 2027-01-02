@@ -247,7 +247,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpView
 new file mode 100644
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/ntp/LumoNtpView.java
-@@ -0,0 +1,1921 @@
+@@ -0,0 +1,1919 @@
 +// Copyright 2026 The Lumo Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1271,8 +1271,6 @@ new file mode 100644
 +                (DownloadManager) mActivity.getSystemService(Context.DOWNLOAD_SERVICE);
 +        if (manager == null) return result;
 +        DownloadManager.Query query = new DownloadManager.Query();
-+        query.setOrderBy(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP,
-+                DownloadManager.Query.ORDER_DESCENDING);
 +        try (Cursor cursor = manager.query(query)) {
 +            if (cursor == null) return result;
 +            int titleIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE);
@@ -2270,7 +2268,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.
  
          mNewTabPageCoordinator.destroy();
          mNewTabPageManager.onDestroy();
-@@ -1264,7 +1287,116 @@
+@@ -1264,7 +1287,115 @@
  
      @Override
      public View getView() {
@@ -2339,7 +2337,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.
 +
 +                    @Override
 +                    public String recentlyClosedInfo() {
-+                        long closedAt = mTabModelSelector.getMostRecentClosureTime();
++                        long closedAt = mTabModelSelector.getModel(false).getMostRecentClosureTime();
 +                        if (closedAt <= 0 || closedAt == TabModel.INVALID_TIMESTAMP) {
 +                            return "";
 +                        }
@@ -2351,8 +2349,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPage.
 +
 +                    @Override
 +                    public void restoreRecentlyClosed() {
-+                        mTabModelSelector.openMostRecentlyClosedEntry(
-+                                mTabModelSelector.getModel(false));
++                        mTabModelSelector.getModel(false).openMostRecentlyClosedEntry();
 +                    }
 +                };
 +        mLumoNtpView = new LumoNtpView(activity, host);

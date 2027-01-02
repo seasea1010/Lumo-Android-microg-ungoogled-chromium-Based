@@ -549,7 +549,7 @@ new file mode 100644
 +        @Override
 +        public boolean onKeyDown(int keyCode, KeyEvent event) {
 +            if (keyCode == KeyEvent.KEYCODE_BACK) {
-+                onBackPressed();
++                handleBackPressed();
 +                return true;
 +            }
 +            return super.onKeyDown(keyCode, event);
@@ -662,7 +662,7 @@ new file mode 100644
 +            card.addView(buttons, buttonsParams);
 +
 +            mBackButton = makeButton(R.string.lumo_welcome_back, false);
-+            mBackButton.setOnClickListener(v -> onBackPressed());
++            mBackButton.setOnClickListener(v -> handleBackPressed());
 +            buttons.addView(mBackButton);
 +
 +            View spacer = new View(mActivity);
@@ -1261,7 +1261,7 @@ new file mode 100644
 +            showStep(mStep + 1, 1);
 +        }
 +
-+        private void onBackPressed() {
++        private void handleBackPressed() {
 +            if (mTransitioning) return;
 +            if (mStep == STEP_WELCOME) {
 +                // Closing the desktop welcome window aborts the launch;

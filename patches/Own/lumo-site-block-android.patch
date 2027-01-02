@@ -87,7 +87,7 @@ new file mode 100644
 index 0000000..db2caf9
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSiteBlockSettings.java
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,193 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -136,6 +136,11 @@ index 0000000..db2caf9
 +
 +    private @Nullable ChromeSwitchPreference mEnabledPref;
 +    private @Nullable PreferenceCategory mListCategory;
++
++    @Override
++    public int getPreferenceScreenResId() {
++        return R.xml.lumo_site_block_preferences;
++    }
 +
 +    @Override
 +    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {

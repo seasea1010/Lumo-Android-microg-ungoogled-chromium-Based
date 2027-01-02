@@ -165,7 +165,7 @@ new file mode 100644
 index 0000000..7df91bf
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoSyncDiagnosticsSettings.java
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,164 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -211,6 +211,11 @@ index 0000000..7df91bf
 +                updateRunPreference();
 +                showResults(resultJson);
 +            };
++
++    @Override
++    public int getPreferenceScreenResId() {
++        return R.xml.lumo_sync_diagnostics_preferences;
++    }
 +
 +    @Override
 +    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {

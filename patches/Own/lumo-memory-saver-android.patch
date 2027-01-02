@@ -325,7 +325,7 @@ new file mode 100644
 index 0000000..cbe69a4
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoMemorySaverSettings.java
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,100 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -375,6 +375,11 @@ index 0000000..cbe69a4
 +    };
 +
 +    private @Nullable PreferenceCategory mTiersCategory;
++
++    @Override
++    public int getPreferenceScreenResId() {
++        return R.xml.lumo_memory_saver_preferences;
++    }
 +
 +    @Override
 +    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {

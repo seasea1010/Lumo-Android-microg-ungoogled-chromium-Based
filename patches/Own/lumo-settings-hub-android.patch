@@ -218,7 +218,7 @@ new file mode 100644
 index 0000000..23db9dd
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/LumoHubSettings.java
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,103 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -262,6 +262,11 @@ index 0000000..23db9dd
 +public class LumoHubSettings extends ChromeBaseSettingsFragment {
 +    static final String PREF_UI_FONT_FAMILY = "lumo.ui_font.family";
 +    private static final String PREF_EXTENSION_NOTIFY = "lumo.extension_notify.enabled";
++
++    @Override
++    public int getPreferenceScreenResId() {
++        return R.xml.lumo_hub_preferences;
++    }
 +
 +    @Override
 +    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
